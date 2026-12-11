@@ -1,0 +1,302 @@
+//! Frontend-neutral API types: requests, events, status and outcomes.
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::{Device, Direction, Provider, Tier};
+use crate::cost::Cost;
+use crate::credential::Credential;
+use crate::ports::{Endpoint, Origin, RunInfo};
+use crate::provider::{Capabilities, Endpoints, ProviderError, ProviderErrorKind};
+use crate::validate::ValidationError;
+
+/// Identifies one run; events of retired runs can be told apart.
+pub type RunId = u64;
+
+/// What to start.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StartRequest {
+    Profile(String),
+    /// The last profile that started successfully.
+    Last,
+    /// One unsaved direction; the last profile stays unchanged.
+    AdHoc(Direction),
+}
+
+/// Adds or replaces a key. Not serializable: it carries the value.
+#[derive(Debug)]
+pub struct AddKey {
+    pub name: String,
+    pub provider: String,
+    pub tier: Tier,
+    pub env: Option<String>,
+    pub value: Option<Credential>,
+    pub replace: bool,
+}
+
+/// A whole-config replacement based on the file revision it was exported from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Draft {
+    pub revision: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settings {
+    pub auto_start: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectionState {
+    Stopped,
+    Starting,
+    Idle,
+    Translating,
+    Reconnecting,
+    SourceUnavailable,
+    OutputUnavailable,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptKind {
+    Heard,
+    Said,
+}
+
+/// Audio counted for billing over a whole run, in seconds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Usage {
+    pub sent: f64,
+    pub received: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DirectionUsage {
+    pub direction: char,
+    pub key: String,
+    pub usage: Usage,
+    pub cost: Cost,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Outcome {
+    Stopped,
+    Fatal(FatalError),
+}
+
+/// Why a run ended by itself. Never contains a key value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FatalError {
+    pub direction: Option<char>,
+    pub key: Option<String>,
+    pub kind: Option<ProviderErrorKind>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunEnd {
+    pub run_id: RunId,
+    pub outcome: Outcome,
+    pub usage: Vec<DirectionUsage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    pub run_id: Option<RunId>,
+    pub seq: u64,
+    pub kind: EventKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EventKind {
+    RunStarted {
+        profile: Option<String>,
+    },
+    State {
+        direction: char,
+        state: DirectionState,
+        detail: Option<String>,
+    },
+    Transcript {
+        direction: char,
+        kind: TranscriptKind,
+        text: String,
+    },
+    TurnEnd {
+        direction: char,
+    },
+    Usage {
+        usage: Vec<DirectionUsage>,
+    },
+    Warning {
+        direction: Option<char>,
+        message: String,
+    },
+    Error {
+        direction: Option<char>,
+        message: String,
+    },
+    RunEnded(RunEnd),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DirectionStatus {
+    pub direction: char,
+    pub state: DirectionState,
+    pub usage: DirectionUsage,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunStatus {
+    pub run_id: RunId,
+    pub profile: Option<String>,
+    pub directions: Vec<DirectionStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Status {
+    pub run: Option<RunStatus>,
+    pub last_outcome: Option<RunEnd>,
+    /// Sequence number of the latest published event.
+    pub seq: u64,
+}
+
+/// What a subscriber receives: events in order, or how many it missed by falling behind.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Delivery {
+    Event(Event),
+    /// This many events were lost; resynchronize from `status()`.
+    Lagged(u64),
+}
+
+/// Result of an engine shutdown.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShutdownReport {
+    /// How the run ended, if one was active.
+    pub end: Option<RunEnd>,
+    /// Teardown work still unfinished at the deadline, abandoned.
+    pub abandoned: Vec<String>,
+}
+
+// ---------------------------------------------------------------- devices
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeviceList {
+    /// Every sink and source on the audio server.
+    pub endpoints: Vec<Endpoint>,
+    /// Managed devices of the config.
+    pub devices: Vec<DeviceStatus>,
+    /// Managed ids found on the server but not in the config (left by a crash).
+    pub orphans: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeviceStatus {
+    pub device: Device,
+    pub presence: Presence,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presence {
+    Present,
+    Missing,
+    /// Some endpoints exist, some do not; removing again completes the removal.
+    Partial,
+}
+
+// ---------------------------------------------------------------- providers and keys
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProviderInfo {
+    pub id: String,
+    pub provider: Provider,
+    /// Effective endpoints, model and capabilities, or why the provider is unavailable.
+    pub details: Result<ProviderDetails, String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProviderDetails {
+    pub endpoints: Endpoints,
+    pub model: String,
+    pub capabilities: Capabilities,
+}
+
+/// A key as frontends may show it: never the value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyInfo {
+    pub name: String,
+    pub provider: String,
+    pub tier: Tier,
+    pub env: Option<String>,
+    /// Where the value would come from, and its length.
+    pub value: Result<(Origin, usize), String>,
+    /// Usable with the provider's current endpoints.
+    pub approved: bool,
+    /// Warning from resolving the value (for example secret-store fallback to env).
+    pub warning: Option<String>,
+}
+
+impl KeyInfo {
+    /// Data-use note of free keys.
+    pub fn note(&self) -> Option<&'static str> {
+        self.tier.note()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyCheck {
+    pub name: String,
+    pub provider: String,
+    pub tier: Tier,
+    /// `Ok` when the provider accepted the key; otherwise why it is unusable.
+    pub result: Result<(), KeyProblem>,
+}
+
+impl KeyCheck {
+    /// Data-use note of free keys.
+    pub fn note(&self) -> Option<&'static str> {
+        self.tier.note()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum KeyProblem {
+    /// Rejected or not reachable at the provider; the message is sanitized.
+    Provider(ProviderError),
+    /// Not checked: no value, not approved, unknown kind.
+    Unusable(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyReport {
+    pub checks: Vec<KeyCheck>,
+    /// For example two keys of different tiers sharing one value.
+    pub warnings: Vec<String>,
+}
+
+/// Error returned by engine commands; frontends map it to exit codes and messages.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum ApiError {
+    #[error("{}", join(.0))]
+    Invalid(Vec<ValidationError>),
+    #[error("{0}")]
+    RunElsewhere(RunInfo),
+    #[error("no default profile")]
+    NoDefaultProfile { profiles: Vec<String> },
+    #[error("config changed meanwhile")]
+    StaleDraft,
+    #[error("{0}")]
+    Failed(String),
+}
+
+fn join(errors: &[ValidationError]) -> String {
+    errors
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}

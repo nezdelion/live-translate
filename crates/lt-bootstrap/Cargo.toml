@@ -1,0 +1,32 @@
+[package]
+name = "lt-bootstrap"
+description = "Composition root: concrete backends and provider kinds"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+lt-core.workspace = true
+lt-dsp.workspace = true
+lt-gemini.workspace = true
+lt-platform.workspace = true
+lt-secrets.workspace = true
+lt-engine.workspace = true
+rustls.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-log = "0.2"
+log = "0.4"
+
+[dev-dependencies]
+futures-util.workspace = true
+log = "0.4"
+serde_json.workspace = true
+tempfile = "3"
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time"] }
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+tracing-log = "0.2"
+
+[lints]
+workspace = true

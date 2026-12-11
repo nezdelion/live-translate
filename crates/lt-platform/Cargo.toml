@@ -1,0 +1,33 @@
+[package]
+name = "lt-platform"
+description = "Audio and virtual device backends (Linux: PipeWire)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+lt-core.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+pipewire = { version = "0.10", features = ["v0_3_49"] }
+rtrb.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["rt", "macros", "time"] }
+
+[lints]
+clippy.pedantic = { level = "warn", priority = -1 }
+clippy.cast_possible_truncation = "allow"
+clippy.cast_precision_loss = "allow"
+clippy.cast_sign_loss = "allow"
+clippy.missing_errors_doc = "allow"
+clippy.missing_panics_doc = "allow"
+clippy.must_use_candidate = "allow"
+clippy.module_name_repetitions = "allow"

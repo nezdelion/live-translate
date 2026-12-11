@@ -1,0 +1,44 @@
+schema: spec-driven
+
+context: |
+  Language: English
+  All artifacts must be written in English.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+
+  Product: live-translate - desktop app that captures audio from a virtual
+  device (or mic), sends it to Gemini Live Translate (gemini-4-live-translate,
+  Live API v1beta, WebSocket) and plays the translated speech to an output
+  device / virtual mic. Supports duplex (two directions) for calls.
+  Tech stack: Rust (stable, edition 2024) cargo workspace, tokio, Slint for GUI.
+  A Python prototype in prototype/ (git-ignored, local only: translate.py,
+  player.py) is the behavioral reference; it is replaced by the Rust app.
+  Architecture rules:
+  - GUI is a separate replaceable layer; it talks only to the engine API
+    (commands + events) and never to platform or Gemini code directly.
+  - Platform-specific code (audio I/O, virtual devices, tray) lives behind
+    traits in separate crates/modules; Linux (PipeWire) is the first target,
+    Windows and macOS must be addable without touching core or engine.
+  - Core domain logic is pure and unit-testable without audio hardware or network.
+  Secrets: never log or print API keys; never read .env in tooling.
+
+# Per-artifact rules (optional)
+# Add custom rules for specific artifacts.
+# Example:
+#   rules:
+#     proposal:
+#       - Keep proposals under 500 words
+#       - Always state what is out of scope
+#     tasks:
+#       - Break tasks into chunks of max 2 hours
+
+# Per-operation guidance (optional)
+# Add advisory guidance for how apply and archive work should be conducted.
+# This is separate from artifact rules above.
+# Example:
+#   operations:
+#     apply:
+#       guidance:
+#         - Keep test summaries concise
+#     archive:
+#       guidance:
+#         - Summarize the archive outcome before finishing

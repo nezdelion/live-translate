@@ -1,0 +1,694 @@
+//! In-process tests of `lt` on an engine over fake backends, one per cli scenario.
+
+use std::collections::VecDeque;
+use std::future::Future;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use lt_engine::api::StartRequest;
+use lt_engine::provider::{ProviderRegistry, SessionEvent};
+use lt_engine::{Deps, EngineHandle, Paths};
+use lt_testkit::{
+    FAKE, FakeAudio, FakeDevices, FakeKind, FakeOutputs, FakeSecrets, FaultyHost, Layout, chunk,
+    fatal, full_capabilities, lock,
+};
+use tokio::sync::Notify;
+
+use crate::{Console, FAILED, OK, RUN_ELSEWHERE, USAGE, run};
+
+const CONFIG: &str = r#"
+[providers.gemini]
+kind = "fake"
+price_in = 0.0053
+price_out = 0.0315
+
+[keys.paid]
+provider = "gemini"
+tier = "paid"
+env = "PAID"
+
+[keys.free]
+provider = "gemini"
+tier = "free"
+env = "FREE"
+
+[[devices]]
+id = "video_in"
+kind = "sink"
+description = "Video"
+
+[[profiles]]
+name = "video"
+[[profiles.directions]]
+source = "video_in"
+target = "ru"
+key = "paid"
+"#;
+
+type Editor = Box<dyn FnMut(&Path) + Send>;
+
+/// A scripted terminal; clones share everything.
+#[derive(Clone, Default)]
+struct Screen {
+    out: Arc<Mutex<Vec<String>>>,
+    err: Arc<Mutex<Vec<String>>>,
+    secrets: Arc<Mutex<VecDeque<String>>>,
+    answers: Arc<Mutex<VecDeque<bool>>>,
+    editor: Arc<Mutex<Option<Editor>>>,
+    /// Paths the editor was opened with.
+    edited: Arc<Mutex<Vec<PathBuf>>>,
+    interrupt: Arc<Notify>,
+}
+
+impl Console for Screen {
+    fn out(&mut self, text: &str) {
+        lock(&self.out).extend(text.lines().map(str::to_owned));
+    }
+
+    fn err(&mut self, text: &str) {
+        lock(&self.err).extend(text.lines().map(str::to_owned));
+    }
+
+    fn secret(&mut self, _: &str) -> io::Result<String> {
+        Ok(lock(&self.secrets).pop_front().expect("scripted secret"))
+    }
+
+    fn ask(&mut self, _: &str) -> io::Result<bool> {
+        Ok(lock(&self.answers)
+            .pop_front()
+            .unwrap_or_else(|| panic!("scripted answer; stderr: {:?}", lock(&self.err))))
+    }
+
+    fn edit(&mut self, path: &Path) -> io::Result<()> {
+        lock(&self.edited).push(path.to_owned());
+        (lock(&self.editor).as_mut().expect("scripted editor"))(path);
+        Ok(())
+    }
+
+    fn interrupted(&mut self) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        let interrupt = self.interrupt.clone();
+        Box::pin(async move { interrupt.notified().await })
+    }
+}
+
+impl Screen {
+    fn out(&self) -> String {
+        lock(&self.out).join("\n")
+    }
+
+    fn err(&self) -> String {
+        lock(&self.err).join("\n")
+    }
+
+    fn editor(&self, edit: impl FnMut(&Path) + Send + 'static) {
+        *lock(&self.editor) = Some(Box::new(edit));
+    }
+}
+
+/// Fakes over a temp dir and a screen; every `lt` call gets its own engine, as every
+/// process does.
+struct Env {
+    _temp: tempfile::TempDir,
+    paths: Paths,
+    kind: Arc<FakeKind>,
+    audio: Arc<FakeAudio>,
+    devices: Arc<FakeDevices>,
+    secrets: Arc<FakeSecrets>,
+    screen: Screen,
+    host: Arc<FaultyHost>,
+}
+
+impl Env {
+    fn new() -> Self {
+        Self::with(Some(CONFIG), FAKE)
+    }
+
+    /// `config` (none: a fresh start) with a fake provider kind `kind`.
+    fn with(config: Option<&str>, kind: &'static str) -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let layout = Layout::new(temp.path());
+        if let Some(config) = config {
+            layout.write_config(config);
+        }
+        let paths = Paths {
+            config: layout.config,
+            keys: layout.keys,
+        };
+        let kind = FakeKind::new(kind, full_capabilities());
+        let audio = Arc::new(FakeAudio::default());
+        let devices = Arc::new(FakeDevices::default());
+        let secrets = FakeSecrets::with_test_keys();
+        let host = FaultyHost::new(&layout.runtime_dir);
+        Self {
+            _temp: temp,
+            paths,
+            kind,
+            audio,
+            devices,
+            secrets,
+            screen: Screen::default(),
+            host,
+        }
+    }
+
+    /// An engine on the same files, as another process would have.
+    fn engine(&self) -> EngineHandle {
+        start_engine(
+            &self.host,
+            &self.paths,
+            &self.kind,
+            &self.audio,
+            &self.devices,
+            &self.secrets,
+        )
+    }
+
+    async fn lt(&self, args: &str) -> u8 {
+        lt_with(self.engine(), self.screen.clone(), args).await
+    }
+
+    /// Runs `lt` in a task, for commands that wait.
+    fn spawn(&self, args: &str) -> tokio::task::JoinHandle<u8> {
+        let (engine, screen, args) = (self.engine(), self.screen.clone(), args.to_owned());
+        tokio::spawn(async move { lt_with(engine, screen, &args).await })
+    }
+
+    fn config(&self) -> String {
+        std::fs::read_to_string(&self.paths.config).unwrap()
+    }
+}
+
+fn start_engine(
+    host: &Arc<FaultyHost>,
+    paths: &Paths,
+    kind: &Arc<FakeKind>,
+    audio: &Arc<FakeAudio>,
+    devices: &Arc<FakeDevices>,
+    secrets: &Arc<FakeSecrets>,
+) -> EngineHandle {
+    let mut kinds = ProviderRegistry::default();
+    kinds.register(kind.clone());
+    lt_engine::start(Deps {
+        audio: audio.clone(),
+        outputs: Arc::new(FakeOutputs::default()),
+        devices: devices.clone(),
+        host: host.clone(),
+        secrets: secrets.clone(),
+        kinds,
+        paths: paths.clone(),
+    })
+}
+
+async fn lt_with(engine: EngineHandle, mut screen: Screen, args: &str) -> u8 {
+    let args = std::iter::once("lt")
+        .chain(args.split_whitespace())
+        .map(str::to_owned)
+        .collect();
+    run(args, move || Ok(engine), &mut screen).await
+}
+
+async fn until(condition: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !condition() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("condition holds in time");
+}
+
+/// Starts a session of the running profile with one loud chunk.
+async fn speak(env: &Env) {
+    until(|| lock(&env.audio.feeds).contains_key("video_in")).await;
+    env.audio.feed("video_in").send(chunk(1, true)).unwrap();
+    until(|| env.kind.session_count() == 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn help_needs_no_engine_and_bad_usage_exits_2() {
+    let mut screen = Screen::default();
+    let never = || -> Result<EngineHandle, String> { panic!("engine built for --help") };
+    let code = run(vec!["lt".into(), "--help".into()], never, &mut screen).await;
+    assert_eq!(code, OK);
+    assert_ne!(screen.out(), "");
+
+    let env = Env::new();
+    assert_eq!(
+        env.lt("keys add work --tier paid --value secret").await,
+        USAGE
+    );
+    assert!(env.screen.err().contains("unexpected argument '--value'"));
+    assert_eq!(env.lt("run video --from video_in").await, USAGE);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn device_commands() {
+    let env = Env::new();
+    assert_eq!(
+        env.lt("devices add-sink call_in --description Video-In --persist")
+            .await,
+        OK
+    );
+    assert_eq!(env.lt("devices list").await, OK);
+    let out = env.screen.out();
+    assert!(
+        out.contains("call_in  sink  \"Video-In\"  present, persistent"),
+        "{out}"
+    );
+    assert!(out.contains("video_in  sink  \"Video\"  missing"), "{out}");
+
+    assert_eq!(env.lt("devices persist call_in off").await, OK);
+    assert_eq!(env.lt("devices list").await, OK);
+    let out = env.screen.out();
+    let listed = out.lines().rfind(|l| l.contains("present"));
+    assert_eq!(
+        listed,
+        Some("call_in  sink  \"Video-In\"  present"),
+        "{out}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn engine_error_goes_to_stderr_with_exit_1() {
+    let env = Env::new();
+    assert_eq!(env.lt("devices remove video_in").await, FAILED);
+    assert_eq!(
+        env.screen.err(),
+        "error: device `video_in` is used by profile `video`"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn key_values_come_from_the_prompt_only() {
+    let env = Env::new();
+    lock(&env.screen.secrets).push_back("s3cret-value\n".into());
+    assert_eq!(env.lt("keys add work --tier paid").await, OK);
+    assert_eq!(env.secrets.values(), ["s3cret-value"]);
+    assert!(
+        env.config()
+            .contains("[keys.work]\nprovider = \"gemini\"\ntier = \"paid\"")
+    );
+
+    lock(&env.screen.secrets).push_back(String::new());
+    assert_eq!(env.lt("keys add spare --tier free --env SPARE").await, OK);
+    assert_eq!(env.lt("keys set-env spare --none").await, OK);
+    assert!(!env.config().contains("SPARE"));
+
+    assert_eq!(env.lt("keys list").await, OK);
+    let out = env.screen.out();
+    assert!(
+        out.contains("work  provider gemini  paid  stored (12 chars)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("free tier: the provider may use the data"),
+        "{out}"
+    );
+    assert!(!out.contains("s3cret") && !env.screen.err().contains("s3cret"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn profile_commands() {
+    let env = Env::new();
+    assert_eq!(env.lt("profiles show video").await, OK);
+    assert!(env.screen.out().contains("A: video_in -> ru (key paid)"));
+    assert_eq!(env.lt("profiles rename video film").await, OK);
+    assert_eq!(env.lt("profiles list").await, OK);
+    assert!(env.screen.out().contains("film  video_in -> ru"));
+    assert_eq!(env.lt("profiles delete film").await, OK);
+    assert!(!env.config().contains("[[profiles]]"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn config_edit_applies_a_valid_draft() {
+    let env = Env::new();
+    env.screen.editor(|path| {
+        let text = std::fs::read_to_string(path).unwrap();
+        std::fs::write(path, text.replace("target = \"ru\"", "target = \"de\"")).unwrap();
+    });
+    assert_eq!(env.lt("config edit").await, OK);
+    assert!(env.config().contains("target = \"de\""));
+    assert!(!lock(&env.screen.edited)[0].exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn config_edit_cancelled_or_invalid_leaves_the_config_unchanged() {
+    let env = Env::new();
+    env.screen.editor(|_| {});
+    assert_eq!(env.lt("config edit").await, OK);
+    assert_eq!(env.config(), CONFIG);
+
+    env.screen.editor(|path| {
+        let text = std::fs::read_to_string(path).unwrap();
+        std::fs::write(path, text.replace("key = \"paid\"", "key = \"nope\"")).unwrap();
+    });
+    lock(&env.screen.answers).push_back(false);
+    assert_eq!(env.lt("config edit").await, FAILED);
+    assert!(
+        env.screen.err().contains("unknown key `nope`"),
+        "{}",
+        env.screen.err()
+    );
+    assert_eq!(env.config(), CONFIG);
+    assert!(lock(&env.screen.edited).iter().all(|p| !p.exists()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn config_changed_meanwhile_keeps_both_edits() {
+    let env = Env::new();
+    let config = env.paths.config.clone();
+    env.screen.editor(move |path| {
+        // Another process changes the config while the draft is open.
+        let current = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(&config, format!("auto_start = true\n{current}")).unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        std::fs::write(path, text.replace("target = \"ru\"", "target = \"de\"")).unwrap();
+    });
+    assert_eq!(env.lt("config edit").await, FAILED);
+    let draft = lock(&env.screen.edited)[0].clone();
+    assert!(env.screen.err().contains(&draft.display().to_string()));
+    assert!(
+        std::fs::read_to_string(&draft)
+            .unwrap()
+            .contains("target = \"de\"")
+    );
+    std::fs::remove_file(draft).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_prints_transcripts_and_stops_on_ctrl_c() {
+    let env = Env::new();
+    let running = env.spawn("run video");
+    speak(&env).await;
+    env.kind.with_session(0, |s| {
+        s.emit(SessionEvent::Heard("hello".into()));
+        s.emit(SessionEvent::Said("привет".into()));
+    });
+    until(|| env.screen.out().contains("A said: привет")).await;
+    env.screen.interrupt.notify_one();
+    assert_eq!(running.await.unwrap(), OK);
+
+    let line = regex::Regex::new(r"(?m)^\[\d\d:\d\d:\d\d\] A heard: hello$").unwrap();
+    let out = env.screen.out();
+    assert!(line.is_match(&out), "{out}");
+    assert!(out.contains("usage:\n  A (key paid): sent 0.1 s"), "{out}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fatal_error_prints_the_error_and_usage_with_exit_1() {
+    let env = Env::new();
+    let running = env.spawn("run video");
+    speak(&env).await;
+    env.kind.with_session(0, |s| s.fail(fatal()));
+    assert_eq!(running.await.unwrap(), FAILED);
+    assert!(
+        env.screen
+            .err()
+            .contains("error: direction A (key `paid`): API key not valid")
+    );
+    assert!(env.screen.out().contains("usage:"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_without_default_profile_exits_2() {
+    let env = Env::new();
+    assert_eq!(env.lt("run").await, USAGE);
+    assert_eq!(
+        env.screen.err(),
+        "error: no default profile\nprofiles: video"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ad_hoc_run_saves_no_profile() {
+    let env = Env::new();
+    let running = env.spawn("run --from video_in --to ru --key free");
+    until(|| env.screen.out().contains("running ad-hoc")).await;
+    env.screen.interrupt.notify_one();
+    assert_eq!(running.await.unwrap(), OK);
+    assert_eq!(env.config(), CONFIG);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_elsewhere_exits_3() {
+    let env = Env::new();
+    let other = env.engine();
+    other
+        .start(StartRequest::Profile("video".into()))
+        .await
+        .unwrap();
+    assert_eq!(env.lt("run video").await, RUN_ELSEWHERE);
+    let pid = std::process::id();
+    assert_eq!(
+        env.screen.err(),
+        format!("error: profile `video` runs in process {pid}")
+    );
+    assert_eq!(env.kind.connects.load(Ordering::SeqCst), 0);
+}
+
+/// Every `lt` command in the README's shell blocks runs as written, in order, from a fresh
+/// config (the provider kind is a fake standing in for `gemini-live`).
+#[tokio::test(flavor = "multi_thread")]
+async fn readme_commands_work_as_written() {
+    let readme = include_str!("../../../README.md");
+    let usage = &readme[readme.find("## Usage").unwrap()..readme.find("## Development").unwrap()];
+    let blocks: Vec<&str> = usage.split("```").skip(1).step_by(2).collect();
+    let profile = blocks
+        .iter()
+        .find_map(|b| b.strip_prefix("toml\n"))
+        .unwrap()
+        .to_owned();
+    let commands: Vec<&str> = blocks
+        .iter()
+        .filter_map(|b| b.strip_prefix("sh\n"))
+        .flat_map(str::lines)
+        .filter(|l| l.starts_with("lt "))
+        .collect();
+    for entry in [
+        "lt devices add-sink",
+        "lt keys add",
+        "lt config edit",
+        "lt run video",
+        "lt devices reconcile",
+    ] {
+        assert!(
+            commands.iter().any(|c| c.starts_with(entry)),
+            "`{entry}` not found in {commands:?}"
+        );
+    }
+
+    let env = Env::with(None, "gemini-live");
+    lock(&env.secrets.env).insert("GEMINI_API_KEY".into(), "env-paid".into());
+    lock(&env.secrets.env).insert("GEMINI_API_KEY_FREE".into(), "env-free".into());
+    env.screen.editor(move |path| {
+        let text = std::fs::read_to_string(path).unwrap();
+        std::fs::write(path, format!("{text}\n{profile}")).unwrap();
+    });
+    for command in commands {
+        let args = command.strip_prefix("lt ").unwrap();
+        if args.starts_with("keys add") {
+            let value = if args.contains("--env") {
+                ""
+            } else {
+                "work-value"
+            };
+            lock(&env.screen.secrets).push_back(value.into());
+        }
+        let code = if args.starts_with("run") {
+            let runs = || env.screen.out().matches("] running").count();
+            let before = runs();
+            let running = env.spawn(args);
+            until(|| runs() > before || running.is_finished()).await;
+            env.screen.interrupt.notify_one();
+            running.await.unwrap()
+        } else {
+            env.lt(args).await
+        };
+        assert_eq!(code, OK, "`{command}` failed:\n{}", env.screen.err());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn m21_ctrl_c_cleans_up_a_pending_start_and_preserves_a_queued_fatal_outcome() {
+    use lt_engine::api::{Delivery, EventKind};
+    use lt_engine::ports::HostServices;
+
+    let starting = Env::new();
+    let engine = starting.engine();
+    let (opened, _hold_open) = starting.audio.gate_open();
+    let mut cli = std::pin::pin!(lt_with(
+        engine.clone(),
+        starting.screen.clone(),
+        "run video"
+    ));
+    tokio::select! {
+        result = &mut cli => panic!("CLI returned before preflight was interrupted: {result}"),
+        result = opened => result.unwrap(),
+    }
+    starting.screen.interrupt.notify_one();
+    let during_start = tokio::time::timeout(Duration::from_millis(100), &mut cli)
+        .await
+        .is_ok()
+        && starting.host.active_run().unwrap().is_none();
+    if !during_start {
+        engine.stop().await;
+        let _ = cli.await;
+        engine.shutdown().await;
+    }
+
+    let mut terminal_preserved = true;
+    for _ in 0..32 {
+        let env = Env::new();
+        let engine = env.engine();
+        let mut events = engine.subscribe();
+        let mut cli = std::pin::pin!(lt_with(engine.clone(), env.screen.clone(), "run video"));
+        tokio::select! {
+            code = &mut cli => panic!("CLI returned before RunStarted: {code}"),
+            () = async {
+                while !matches!(events.recv().await, Some(Delivery::Event(e)) if matches!(e.kind, EventKind::RunStarted { .. })) {}
+            } => {}
+        }
+        // Stop polling the CLI while the engine processes the rejection.
+        env.kind.script(lt_testkit::Connect::Fail(fatal()));
+        env.audio.feed("video_in").send(chunk(1, true)).unwrap();
+        while !matches!(events.recv().await, Some(Delivery::Event(e)) if matches!(e.kind, EventKind::RunEnded(_)))
+        {
+        }
+        env.screen.interrupt.notify_one();
+        let code = cli.await;
+        terminal_preserved = code == FAILED
+            && env.screen.err().contains("API key not valid")
+            && env.screen.out().contains("usage:");
+        if !terminal_preserved {
+            break;
+        }
+    }
+    assert_eq!(
+        (during_start, terminal_preserved),
+        (true, true),
+        "startup cleanup and fatal error/usage rendering when Ctrl+C races RunEnded"
+    );
+}
+
+#[tokio::test]
+async fn l03_cli_displays_managed_owners_free_tier_notes_and_warnings() {
+    use lt_engine::api::{Delivery, EventKind};
+    use lt_engine::config::FREE_TIER_NOTE;
+    use lt_testkit::Fault;
+
+    let env = Env::new();
+    assert_eq!(
+        env.lt("devices add-mic call_mic --description Translated")
+            .await,
+        OK
+    );
+    assert_eq!(env.lt("devices list").await, OK);
+    let rows = env.screen.out();
+    let backing_sink = rows
+        .lines()
+        .find(|row| row.contains("call_mic_play"))
+        .expect("backing sink is listed");
+    let managed_owner = backing_sink
+        .replacen("call_mic_play", "", 1)
+        .contains("call_mic");
+
+    let fallback = "keyring unavailable, using environment fallback";
+    *lock(&env.secrets.fallback_warning) = Some(fallback.into());
+    lock(&env.screen.out).clear();
+    lock(&env.screen.err).clear();
+    assert_eq!(env.lt("keys list").await, OK);
+    let list_warning = env.screen.err().contains(fallback) || env.screen.out().contains(fallback);
+    lock(&env.screen.out).clear();
+    lock(&env.screen.err).clear();
+    assert_eq!(env.lt("keys check").await, OK);
+    let check_note =
+        env.screen.out().contains(FREE_TIER_NOTE) || env.screen.err().contains(FREE_TIER_NOTE);
+    let check_warning = env.screen.err().contains(fallback) || env.screen.out().contains(fallback);
+    lock(&env.screen.err).clear();
+    *lock(&env.secrets.fallback_warning) = None;
+
+    env.host.inject("config.toml", Fault::NotCommitted);
+    let engine = env.engine();
+    let mut events = engine.subscribe();
+    let screen = env.screen.clone();
+    let cli = tokio::spawn(async move { lt_with(engine, screen, "run video").await });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !matches!(events.recv().await, Some(Delivery::Event(e)) if matches!(&e.kind, EventKind::Warning { message, .. } if message.contains("could not remember the last profile"))) {}
+        env.audio.feed("video_in").send(chunk(1, true)).unwrap();
+        while env.kind.session_count() == 0 {
+            tokio::task::yield_now().await;
+        }
+        env.kind.with_session(0, |s| s.emit(SessionEvent::Said("after the warning".into())));
+        while !env.screen.out().contains("after the warning") {
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("the CLI consumed events after the engine warning");
+    env.screen.interrupt.notify_one();
+    assert_eq!(cli.await.unwrap(), OK);
+    let run_warning = env
+        .screen
+        .err()
+        .contains("could not remember the last profile");
+
+    assert_eq!(
+        (
+            managed_owner,
+            check_note,
+            list_warning,
+            check_warning,
+            run_warning
+        ),
+        (true, true, true, true, true),
+        "expected managed owner, free-tier verification note, fallback warnings, and an engine-level run warning"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn r22_ctrl_c_during_start_does_not_report_an_earlier_fatal_run() {
+    use lt_engine::api::{Delivery, EventKind, Outcome};
+
+    let env = Env::new();
+    let engine = env.engine();
+    let mut events = engine.subscribe();
+    let prior = engine
+        .start(StartRequest::Profile("video".into()))
+        .await
+        .unwrap();
+    env.kind.script(lt_testkit::Connect::Fail(fatal()));
+    env.audio.feed("video_in").send(chunk(1, true)).unwrap();
+    loop {
+        if let Some(Delivery::Event(event)) = events.recv().await
+            && let EventKind::RunEnded(end) = event.kind
+        {
+            assert_eq!(end.run_id, prior);
+            assert!(matches!(end.outcome, Outcome::Fatal(_)));
+            break;
+        }
+    }
+
+    let (opened, _hold_open) = env.audio.gate_open();
+    let mut cli = std::pin::pin!(lt_with(engine.clone(), env.screen.clone(), "run video"));
+    tokio::select! {
+        result = &mut cli => panic!("CLI returned before the new start was interrupted: {result}"),
+        result = opened => result.unwrap(),
+    }
+    let status = engine.status().await;
+    assert_ne!(status.run.unwrap().run_id, prior);
+    assert_eq!(status.last_outcome.unwrap().run_id, prior);
+    env.screen.interrupt.notify_one();
+    let code = cli.await;
+
+    assert_eq!(
+        (
+            code,
+            env.screen.err().contains("API key not valid"),
+            env.screen.out().contains("usage:")
+        ),
+        (OK, false, false),
+        "a user-cancelled startup must not print a previous run's error or usage"
+    );
+}

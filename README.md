@@ -1,0 +1,174 @@
+# live-translate
+
+Desktop app that captures audio from a virtual device (or a microphone), translates it with
+Gemini Live Translate and plays the translated speech to an output device or a virtual
+microphone. Supports two directions at once for calls.
+
+## Usage
+
+`lt` keeps its config in `~/.config/live-translate/config.toml` and key bindings in
+`~/.local/state/live-translate/keys.toml`. Key values never go to either file: they are kept
+in the system secret store (GNOME Keyring, KWallet) or read from an environment variable.
+`lt --help` and `lt <command> --help` list every option.
+
+### Devices
+
+A virtual sink is an output that applications (a video player, a call app) play into; the
+translator listens to it. A virtual microphone is an input that call apps record from; the
+translator speaks into it.
+
+```sh
+lt devices add-sink video_in --description Video-In --persist
+lt devices add-mic call_mic --description Translated-Mic
+lt devices list
+```
+
+`--persist` recreates the device when the audio server restarts (it writes
+`~/.config/pipewire/pipewire-pulse.conf.d/live-translate-devices.conf`); without it the device
+lives until the next restart and is recreated when a profile starts. `lt devices list` also
+shows the audio endpoints of the system, which are the names `--from` and `--out` accept.
+
+### Providers and keys
+
+```sh
+lt providers list
+lt providers show gemini
+lt providers voices gemini ru
+lt keys add work --tier paid
+lt keys add trial --tier free --env GEMINI_API_KEY_FREE
+lt keys list
+lt keys check
+```
+
+`lt keys add` reads the value from a hidden prompt (or from stdin when piped, for example
+`pass gemini | lt keys add work --tier paid`); no argument ever takes a key value. With
+`--env VAR` and an empty value the key uses only the environment variable. The fresh config
+has keys `paid` and `free` that read `GEMINI_API_KEY` and `GEMINI_API_KEY_FREE`.
+
+Free-tier keys cost nothing, but the provider may use the data to improve its products: do
+not send private audio through a free key.
+
+Providers (endpoint, model, prices) are edited with `lt config edit`. After an endpoint
+changes, keys of that provider stop working until you approve them for the new endpoint:
+
+```sh
+lt keys approve work
+lt keys set-env work GEMINI_API_KEY
+```
+
+### Profiles
+
+A profile is one direction (for example a video in a foreign language) or two (a call: your
+microphone to the other language into the virtual microphone, and the call's sound to your
+language into your headphones). Create and change profiles with `lt config edit`, which opens
+the config in `$EDITOR` and applies it when you close the editor:
+
+```toml
+[[profiles]]
+name = "video"
+[[profiles.directions]]
+source = "video_in"
+target = "ru"
+key = "work"
+```
+
+```sh
+lt config edit
+lt profiles list
+lt profiles show video
+```
+
+### Running
+
+```sh
+lt run video
+lt run
+lt run --from video_in --to ru --key trial
+```
+
+`lt run` without a name runs the last profile; `--from/--to/--key` runs one direction without
+saving a profile. Transcripts print as `[12:03:41] A heard: ...` and `A said: ...`. Ctrl+C
+stops and prints the time sent and received with an estimated cost. Exit codes: 0 done,
+1 error, 2 invalid usage or no default profile, 3 a profile runs in another process.
+
+The translation lags the speaker by a few seconds. For videos, delay the picture in the player
+instead of the sound, for example with mpv:
+
+```sh
+mpv --audio-device=pulse/video_in --audio-delay=-2 <url>
+```
+
+### Cleanup
+
+```sh
+lt profiles rename video movies
+lt keys remove trial
+lt devices persist call_mic off
+lt devices remove call_mic
+lt devices reconcile
+```
+
+`lt devices reconcile` rewrites the persistence file from the config and lists endpoints an
+earlier version left behind.
+
+### Migrating from the prototype
+
+The prototype in `prototype/` keeps working on its own; both can be installed side by side
+(their devices and persistence files have different names). To switch:
+
+1. Remove the prototype's devices with `uv run translate.py teardown` in `prototype/` (it
+   deletes only its own devices and its own `live-translate.conf`).
+2. Create devices with `lt devices add-sink` / `lt devices add-mic` and point your apps at
+   them.
+3. Keep `GEMINI_API_KEY` / `GEMINI_API_KEY_FREE` (the default keys read them) or store the
+   values with `lt keys add`.
+
+## Development setup
+
+Fedora:
+
+```sh
+sudo dnf install rust cargo clippy rustfmt pipewire-devel clang-devel gcc-c++
+cargo build --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+`clang-devel` is needed by bindgen (PipeWire and Signalsmith Stretch bindings), a C++14
+compiler by Signalsmith Stretch.
+
+## Crate map
+
+| Crate          | Role                                                                     |
+| -------------- | ------------------------------------------------------------------------ |
+| `lt-core`      | Pure domain: config model and validation, gate, pacing policy, cost, API types, port traits, opaque `Credential` |
+| `lt-dsp`       | Time-stretch and the paced speech output (`SpeechOutput` port)            |
+| `lt-gemini`    | `gemini-live` provider kind: Live WebSocket client, REST voices          |
+| `lt-platform`  | Audio and virtual device backends (Linux: PipeWire; other OS: stub)      |
+| `lt-secrets`   | `SecretStore`: OS keyring with environment-variable fallback             |
+| `lt-engine`    | Engine actor: runs directions, config store, run lease, command/event API |
+| `lt-bootstrap` | Composition root: builds concrete backends, registers provider kinds     |
+| `lt-cli`       | `lt` command-line frontend                                               |
+| `lt-testkit`   | Fake adapters for tests (dev-dependency only)                            |
+
+## Layering rule
+
+- `lt-core` depends on no other crate of ours and on no I/O crates.
+- `lt-dsp`, `lt-gemini`, `lt-platform`, `lt-secrets` and `lt-engine` depend on `lt-core` only.
+- `lt-bootstrap` depends on all adapters and the engine.
+- Frontends (`lt-cli`, later the tray UI) depend on `lt-engine` and `lt-bootstrap` only.
+
+The rule is enforced by `crates/lt-bootstrap/tests/dependency_rule.rs`.
+`unsafe` code is denied everywhere except `lt-platform` and `lt-dsp`.
+
+## Checking a real key
+
+Automated tests only talk to fake servers on loopback. To check the Gemini provider against
+the real service with a free-tier key (no audio is sent, so nothing is billed):
+
+```sh
+GEMINI_API_KEY_FREE=... cargo test -p lt-gemini --test real_key -- --ignored
+```
+
+It verifies the key with a Live session setup (target `en`, no voice) and lists the preset
+voices for `ru`.

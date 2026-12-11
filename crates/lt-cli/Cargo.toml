@@ -1,0 +1,29 @@
+[package]
+name = "lt-cli"
+description = "Command-line frontend"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+lt-engine.workspace = true
+lt-bootstrap.workspace = true
+clap = { version = "4", features = ["derive"] }
+jiff = "0.2"
+rpassword = "7"
+tempfile = "3"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+lt-testkit.workspace = true
+regex = "1"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "test-util"] }
+
+[[bin]]
+name = "lt"
+path = "src/main.rs"
+
+[lints]
+workspace = true

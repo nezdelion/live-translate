@@ -1,0 +1,469 @@
+//! Command-line frontend `lt`, built only on the engine API.
+
+mod edit;
+mod run;
+mod show;
+mod terminal;
+
+use std::future::Future;
+use std::io;
+use std::path::Path;
+use std::pin::Pin;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use lt_engine::EngineHandle;
+use lt_engine::api::{AddKey, ApiError};
+use lt_engine::config::{Device, DeviceKind, Tier};
+
+pub use terminal::Terminal;
+
+/// Exit codes.
+pub const OK: u8 = 0;
+pub const FAILED: u8 = 1;
+pub const USAGE: u8 = 2;
+pub const RUN_ELSEWHERE: u8 = 3;
+
+/// Everything the CLI does with the user, so tests can stand in for a terminal.
+pub trait Console: Send {
+    /// One or more lines on stdout.
+    fn out(&mut self, text: &str);
+    /// One or more lines on stderr.
+    fn err(&mut self, text: &str);
+    /// A secret from a hidden prompt on a terminal, else one line of stdin.
+    fn secret(&mut self, prompt: &str) -> io::Result<String>;
+    /// A yes/no answer.
+    fn ask(&mut self, question: &str) -> io::Result<bool>;
+    /// Opens `path` in the user's editor and waits until it closes.
+    fn edit(&mut self, path: &Path) -> io::Result<()>;
+    /// Resolves on Ctrl+C.
+    fn interrupted(&mut self) -> Pin<Box<dyn Future<Output = ()> + Send>>;
+}
+
+#[derive(Parser)]
+#[command(
+    name = "lt",
+    version,
+    about = "Live speech translation between virtual audio devices"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Virtual sinks and microphones.
+    #[command(subcommand)]
+    Devices(DevicesCommand),
+    /// Translation providers (edit them with `lt config edit`).
+    #[command(subcommand)]
+    Providers(ProvidersCommand),
+    /// Named API keys; values go to the system secret store, never on the command line.
+    #[command(subcommand)]
+    Keys(KeysCommand),
+    /// Saved translation profiles (create them with `lt config edit`).
+    #[command(subcommand)]
+    Profiles(ProfilesCommand),
+    /// The config file.
+    #[command(subcommand)]
+    Config(ConfigCommand),
+    /// Runs a profile (default: the last one) or one ad-hoc direction until Ctrl+C.
+    Run(RunArgs),
+}
+
+#[derive(Subcommand)]
+enum DevicesCommand {
+    /// Configured devices, their presence, and the audio endpoints of the system.
+    List,
+    /// Creates a virtual sink applications can play into.
+    AddSink(AddDevice),
+    /// Creates a virtual microphone applications can record from.
+    AddMic(AddDevice),
+    /// Keeps a device across audio server restarts, or not.
+    Persist { id: String, state: OnOff },
+    /// Removes a device (or an orphaned endpoint left by an earlier run).
+    Remove { id: String },
+    /// Rewrites the persistence file from the config and lists orphaned endpoints.
+    Reconcile,
+}
+
+#[derive(Args)]
+struct AddDevice {
+    id: String,
+    /// Name shown in applications (default: the id).
+    #[arg(long)]
+    description: Option<String>,
+    /// Recreate it when the audio server restarts.
+    #[arg(long)]
+    persist: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum OnOff {
+    On,
+    Off,
+}
+
+#[derive(Subcommand)]
+enum ProvidersCommand {
+    /// Providers with endpoints, model, prices and availability.
+    List,
+    /// One provider with its capabilities and target languages.
+    Show { id: String },
+    /// Preset voices of a provider for a target language.
+    Voices {
+        id: String,
+        language: String,
+        /// Key to ask with (default: the provider's first usable key).
+        #[arg(long)]
+        key: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum KeysCommand {
+    /// Keys, where their values come from, and approval.
+    List,
+    /// Adds a key; the value is read from a hidden prompt or stdin.
+    Add {
+        name: String,
+        #[arg(long, required_unless_present = "replace")]
+        tier: Option<TierArg>,
+        #[arg(long, default_value = "gemini")]
+        provider: String,
+        /// Environment variable used when the secret store has no value.
+        #[arg(long)]
+        env: Option<String>,
+        /// Replaces the stored value of an existing key.
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Sets the fallback environment variable of a key, or clears it with --none.
+    SetEnv {
+        name: String,
+        #[arg(required_unless_present = "none", conflicts_with = "none")]
+        var: Option<String>,
+        #[arg(long)]
+        none: bool,
+    },
+    /// Allows a key to be sent to its provider's current endpoints after they changed.
+    Approve {
+        name: String,
+    },
+    Remove {
+        name: String,
+    },
+    /// Verifies every key with its provider (nothing is billed).
+    Check,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum TierArg {
+    Paid,
+    Free,
+}
+
+#[derive(Subcommand)]
+enum ProfilesCommand {
+    List,
+    Show { name: String },
+    Rename { old: String, new: String },
+    Delete { name: String },
+}
+
+#[derive(Subcommand)]
+enum ConfigCommand {
+    /// Edits a copy of the config in $EDITOR and applies it when the editor closes.
+    Edit,
+}
+
+#[derive(Args)]
+struct RunArgs {
+    /// Profile to run (default: the last one run).
+    #[arg(conflicts_with = "from")]
+    profile: Option<String>,
+    /// Ad-hoc: endpoint to translate from.
+    #[arg(long, requires_all = ["to", "key"])]
+    from: Option<String>,
+    /// Ad-hoc: target language.
+    #[arg(long, requires = "from")]
+    to: Option<String>,
+    /// Ad-hoc: key to use.
+    #[arg(long, requires = "from")]
+    key: Option<String>,
+    /// Ad-hoc: endpoint to play into (default: the default output).
+    #[arg(long, requires = "from")]
+    out: Option<String>,
+    #[arg(long, requires = "from")]
+    voice: Option<String>,
+    #[arg(long, requires = "from")]
+    speed: Option<f64>,
+    /// Ad-hoc: also speak speech that is already in the target language.
+    #[arg(long, requires = "from")]
+    echo: bool,
+}
+
+/// Prints `error` and returns its exit code.
+fn fail(console: &mut dyn Console, error: &ApiError) -> u8 {
+    console.err(&format!("error: {error}"));
+    match error {
+        ApiError::RunElsewhere(_) => RUN_ELSEWHERE,
+        ApiError::NoDefaultProfile { profiles } => {
+            if profiles.is_empty() {
+                console.err("no profiles yet; create one with `lt config edit`");
+            } else {
+                console.err(&format!("profiles: {}", profiles.join(", ")));
+            }
+            USAGE
+        }
+        _ => FAILED,
+    }
+}
+
+/// Prints the outcome of a command that returns nothing.
+fn done(console: &mut dyn Console, result: Result<(), ApiError>) -> u8 {
+    match result {
+        Ok(()) => OK,
+        Err(e) => fail(console, &e),
+    }
+}
+
+fn warnings(console: &mut dyn Console, result: Result<Vec<String>, ApiError>) -> u8 {
+    match result {
+        Ok(list) => {
+            for warning in list {
+                console.err(&format!("warning: {warning}"));
+            }
+            OK
+        }
+        Err(e) => fail(console, &e),
+    }
+}
+
+/// Runs `lt` with `args` (including the program name). The engine is built only for
+/// commands that need it, so `--help` works anywhere.
+pub async fn run(
+    args: Vec<String>,
+    engine: impl FnOnce() -> Result<EngineHandle, String>,
+    console: &mut dyn Console,
+) -> u8 {
+    let cli = match Cli::try_parse_from(args) {
+        Ok(cli) => cli,
+        Err(e) => {
+            let text = e.render().to_string();
+            return if e.use_stderr() {
+                console.err(text.trim_end());
+                USAGE
+            } else {
+                console.out(text.trim_end());
+                OK
+            };
+        }
+    };
+    let engine = match engine() {
+        Ok(engine) => engine,
+        Err(e) => {
+            console.err(&format!("error: {e}"));
+            return FAILED;
+        }
+    };
+    match cli.command {
+        Command::Devices(command) => devices(&engine, console, command).await,
+        Command::Providers(command) => providers(&engine, console, command).await,
+        Command::Keys(command) => keys(&engine, console, command).await,
+        Command::Profiles(command) => profiles(&engine, console, command).await,
+        Command::Config(ConfigCommand::Edit) => edit::edit(&engine, console).await,
+        Command::Run(args) => run::run(&engine, console, args).await,
+    }
+}
+
+async fn devices(engine: &EngineHandle, console: &mut dyn Console, command: DevicesCommand) -> u8 {
+    let add = |args: AddDevice, kind| Device {
+        description: args.description.unwrap_or_else(|| args.id.clone()),
+        id: args.id,
+        kind,
+        persist: args.persist,
+    };
+    match command {
+        DevicesCommand::List => match engine.devices().await {
+            Ok(list) => {
+                console.out(&show::devices(&list));
+                OK
+            }
+            Err(e) => fail(console, &e),
+        },
+        DevicesCommand::AddSink(args) => done(
+            console,
+            engine.add_device(add(args, DeviceKind::Sink)).await,
+        ),
+        DevicesCommand::AddMic(args) => {
+            done(console, engine.add_device(add(args, DeviceKind::Mic)).await)
+        }
+        DevicesCommand::Persist { id, state } => done(
+            console,
+            engine.persist_device(&id, matches!(state, OnOff::On)).await,
+        ),
+        DevicesCommand::Remove { id } => done(console, engine.remove_device(&id).await),
+        DevicesCommand::Reconcile => match engine.reconcile_devices().await {
+            Ok(list) => {
+                console.out("persistence file updated");
+                if !list.orphans.is_empty() {
+                    console.out(&show::orphans(&list.orphans));
+                }
+                OK
+            }
+            Err(e) => fail(console, &e),
+        },
+    }
+}
+
+async fn providers(
+    engine: &EngineHandle,
+    console: &mut dyn Console,
+    command: ProvidersCommand,
+) -> u8 {
+    match command {
+        ProvidersCommand::List => match engine.providers().await {
+            Ok(list) => {
+                for info in &list {
+                    console.out(&show::provider(info));
+                }
+                OK
+            }
+            Err(e) => fail(console, &e),
+        },
+        ProvidersCommand::Show { id } => {
+            let list = match engine.providers().await {
+                Ok(list) => list,
+                Err(e) => return fail(console, &e),
+            };
+            let Some(info) = list.iter().find(|p| p.id == id) else {
+                return fail(
+                    console,
+                    &ApiError::Failed(format!("unknown provider `{id}`")),
+                );
+            };
+            console.out(&show::provider(info));
+            if let Ok(details) = &info.details {
+                console.out(&show::capabilities(&details.capabilities));
+            }
+            OK
+        }
+        ProvidersCommand::Voices { id, language, key } => {
+            match engine.voices(&id, &language, key.as_deref()).await {
+                Ok(voices) => {
+                    console.out(&show::voices(&voices));
+                    OK
+                }
+                Err(e) => fail(console, &e),
+            }
+        }
+    }
+}
+
+async fn keys(engine: &EngineHandle, console: &mut dyn Console, command: KeysCommand) -> u8 {
+    match command {
+        KeysCommand::List => match engine.keys().await {
+            Ok(list) => {
+                console.out(&show::keys(&list));
+                for key in &list {
+                    if let Some(warning) = &key.warning {
+                        console.err(&format!("warning: key `{}`: {warning}", key.name));
+                    }
+                }
+                OK
+            }
+            Err(e) => fail(console, &e),
+        },
+        KeysCommand::Add {
+            name,
+            tier,
+            provider,
+            env,
+            replace,
+        } => {
+            let value = match console.secret(&format!("value of key `{name}`: ")) {
+                Ok(value) => value.trim().to_owned(),
+                Err(e) => {
+                    console.err(&format!("error: reading the key value: {e}"));
+                    return FAILED;
+                }
+            };
+            if value.is_empty() && (replace || env.is_none()) {
+                console.err("error: no key value given");
+                return FAILED;
+            }
+            let request = AddKey {
+                name,
+                provider,
+                tier: match tier {
+                    Some(TierArg::Free) => Tier::Free,
+                    // A replace keeps the key's tier.
+                    Some(TierArg::Paid) | None => Tier::Paid,
+                },
+                env,
+                value: (!value.is_empty()).then(|| lt_engine::Credential::new(value)),
+                replace,
+            };
+            warnings(console, engine.add_key(request).await)
+        }
+        KeysCommand::SetEnv { name, var, .. } => {
+            warnings(console, engine.set_key_env(&name, var).await)
+        }
+        KeysCommand::Approve { name } => warnings(console, engine.approve_key(&name).await),
+        KeysCommand::Remove { name } => warnings(console, engine.remove_key(&name).await),
+        KeysCommand::Check => match engine.check_keys().await {
+            Ok(report) => {
+                console.out(&show::checks(&report.checks));
+                for warning in &report.warnings {
+                    console.err(&format!("warning: {warning}"));
+                }
+                if report.checks.iter().all(|c| c.result.is_ok()) {
+                    OK
+                } else {
+                    FAILED
+                }
+            }
+            Err(e) => fail(console, &e),
+        },
+    }
+}
+
+async fn profiles(
+    engine: &EngineHandle,
+    console: &mut dyn Console,
+    command: ProfilesCommand,
+) -> u8 {
+    match command {
+        ProfilesCommand::List => match engine.profiles().await {
+            Ok(list) if list.is_empty() => {
+                console.out("no profiles yet; create one with `lt config edit`");
+                OK
+            }
+            Ok(list) => {
+                for profile in &list {
+                    console.out(&show::profile_line(profile));
+                }
+                OK
+            }
+            Err(e) => fail(console, &e),
+        },
+        ProfilesCommand::Show { name } => match engine.profiles().await {
+            Ok(list) => match list.iter().find(|p| p.name == name) {
+                Some(profile) => {
+                    console.out(&show::profile(profile));
+                    OK
+                }
+                None => fail(console, &ApiError::Failed(format!("no profile `{name}`"))),
+            },
+            Err(e) => fail(console, &e),
+        },
+        ProfilesCommand::Rename { old, new } => {
+            done(console, engine.rename_profile(&old, &new).await)
+        }
+        ProfilesCommand::Delete { name } => done(console, engine.delete_profile(&name).await),
+    }
+}
+
+#[cfg(test)]
+mod tests;
