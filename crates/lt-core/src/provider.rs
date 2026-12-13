@@ -164,7 +164,7 @@ impl ProviderRegistry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{message}")]
+#[error("{kind}: {message}")]
 pub struct ProviderError {
     pub kind: ProviderErrorKind,
     /// Sanitized: never contains the key value.
@@ -202,5 +202,19 @@ impl ProviderErrorKind {
             self,
             Self::InvalidKey | Self::PermissionDenied | Self::ModelConfig | Self::Unsupported
         )
+    }
+}
+
+impl std::fmt::Display for ProviderErrorKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidKey => "invalid key",
+            Self::PermissionDenied => "permission denied",
+            Self::ModelConfig => "model or configuration error",
+            Self::Quota => "quota exceeded",
+            Self::Network => "network or TLS error",
+            Self::Server => "server error",
+            Self::Unsupported => "unsupported",
+        })
     }
 }

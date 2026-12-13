@@ -209,7 +209,7 @@ fn profile_mut<'c>(config: &'c mut Config, name: &str) -> Result<&'c mut Profile
         .profiles
         .iter_mut()
         .find(|p| p.name == name)
-        .ok_or_else(|| failed(format!("no profile `{name}`")))
+        .ok_or_else(|| ApiError::NotFound(format!("no profile `{name}`")))
 }
 
 impl EngineHandle {

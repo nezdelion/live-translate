@@ -1541,6 +1541,7 @@ dependencies = [
  "clap",
  "jiff",
  "lt-bootstrap",
+ "lt-e2e",
  "lt-engine",
  "lt-testkit",
  "regex",
@@ -1573,6 +1574,20 @@ dependencies = [
  "rtrb",
  "signalsmith-stretch",
  "tokio",
+]
+
+[[package]]
+name = "lt-e2e"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "pipewire",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]

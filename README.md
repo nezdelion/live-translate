@@ -102,12 +102,15 @@ mpv --audio-device=pulse/video_in --audio-delay=-2 <url>
 
 ```sh
 lt profiles rename video movies
+lt profiles delete movies
 lt keys remove trial
 lt devices persist call_mic off
 lt devices remove call_mic
 lt devices reconcile
 ```
 
+`lt devices remove`, `lt keys remove` and `lt profiles delete` accept `--if-exists` to exit 0
+when the named entry does not exist (refusals for in-use or unmanaged items still fail).
 `lt devices reconcile` rewrites the persistence file from the config and lists endpoints an
 earlier version left behind.
 
@@ -137,6 +140,38 @@ cargo test --workspace
 `clang-devel` is needed by bindgen (PipeWire and Signalsmith Stretch bindings), a C++14
 compiler by Signalsmith Stretch.
 
+### End-to-end tests
+
+The end-to-end suite runs the real `lt` binary against a private audio server and a fake
+Gemini Live server on loopback. It needs these tools (a missing one fails the suite, it is
+never skipped): `pipewire`, `wireplumber`, `pipewire-pulse`, `pactl`, `pw-dump`, `pw-play`
+(pipewire, wireplumber, pipewire-pulseaudio, pipewire-utils, pulseaudio-utils), `dbus-daemon`,
+`dbus-send` (dbus), `gnome-keyring-daemon` (gnome-keyring), `unshare`, `setpriv`
+(util-linux) and `ip` (iproute), plus user namespaces enabled in the kernel.
+
+```sh
+scripts/e2e                  # the whole suite
+scripts/e2e runs::           # tests whose name contains `runs::`
+scripts/e2e --exact runs::video_run_translates_a_tone_into_the_output
+scripts/e2e --self-test      # kills a victim run from outside, checks its cleanup left nothing
+```
+
+`scripts/e2e` builds the `e2e` test target and `lt-e2e-probe`, then runs the tests in their
+own network, PID and mount namespaces: only loopback exists, so no connection can leave the
+machine, empty tmpfs mounts hide `/run` and `$HOME/{.config,.local,.cache}`, and every
+process of the run dies with the test binary. Each test gets its own temp
+root with `HOME`, XDG config, state, data and runtime directories, `TMPDIR` and a cleared
+environment; its own PipeWire, WirePlumber (no hardware monitors) and pipewire-pulse with
+config files written by the harness; for tests that store keys, its own session bus and
+unlocked GNOME Keyring; and dummy key values only. Your audio server, devices, config, keys,
+keyring and a running `lt` are never touched. The temp base is removed when the run ends.
+Running the `e2e` target directly (`cargo test --test e2e -- --ignored`) fails every test
+with a pointer to `scripts/e2e`; plain `cargo test --workspace` skips them.
+
+The harness is the dev-only crate `lt-e2e` (see its crate docs); the tests are in
+`crates/lt-cli/tests/e2e`, one module per area, with one example test per kind in `fresh`,
+`repeat`, `runs` and `stops`.
+
 ## Crate map
 
 | Crate          | Role                                                                     |
@@ -150,6 +185,7 @@ compiler by Signalsmith Stretch.
 | `lt-bootstrap` | Composition root: builds concrete backends, registers provider kinds     |
 | `lt-cli`       | `lt` command-line frontend                                               |
 | `lt-testkit`   | Fake adapters for tests (dev-dependency only)                            |
+| `lt-e2e`       | End-to-end harness: sandbox, private audio server and keyring, fake provider, audio checks (dev-dependency only) |
 
 ## Layering rule
 
@@ -159,7 +195,8 @@ compiler by Signalsmith Stretch.
 - Frontends (`lt-cli`, later the tray UI) depend on `lt-engine` and `lt-bootstrap` only.
 
 The rule is enforced by `crates/lt-bootstrap/tests/dependency_rule.rs`.
-`unsafe` code is denied everywhere except `lt-platform` and `lt-dsp`.
+`lt-e2e` may only be a dev-dependency. `unsafe` code is denied everywhere except
+`lt-platform`, `lt-dsp` and the `pre_exec` hook of `lt-e2e`'s process supervision.
 
 ## Checking a real key
 

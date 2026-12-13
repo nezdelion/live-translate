@@ -63,7 +63,7 @@ The system SHALL close the session after the direction's idle-close time (10-110
 - **THEN** the session is closed, an idle state event is emitted, and a new session opens when sound returns
 
 ### Requirement: Reconnect policy
-When the service ends a session (GoAway, dropped connection, time limit, server inactivity close), the system SHALL reconnect immediately if a loud chunk was captured within the idle-close time, and otherwise wait for sound. Consecutive failed connects SHALL be retried with delays growing from 1 to 30 seconds with jitter. A local stop SHALL always win over a pending reconnect.
+When the service ends a session (GoAway, dropped connection, time limit, server inactivity close), the system SHALL reconnect immediately if a loud chunk was captured within the idle-close time, and otherwise wait for sound. Consecutive failed connects SHALL be retried with delays growing from 1 to 30 seconds with jitter; a session that ends within 10 s of setup other than by GoAway (dropped connection or a close by the service, clean or not) counts as a failed connect. A local stop SHALL always win over a pending reconnect.
 
 #### Scenario: Server closes during silence
 - **WHEN** the service closes the session and the last loud chunk was 100 seconds ago with idle close 90
@@ -72,6 +72,10 @@ When the service ends a session (GoAway, dropped connection, time limit, server 
 #### Scenario: Network outage during speech
 - **WHEN** connecting fails repeatedly while the speaker talks
 - **THEN** retries continue with growing delay up to 30 s and each failure is reported as a warning event
+
+#### Scenario: Session dropped right after setup
+- **WHEN** the service accepts sessions and drops each within a few seconds of setup while the speaker talks
+- **THEN** each new attempt waits a growing delay and a warning is reported, instead of reconnecting in a tight loop
 
 #### Scenario: Stop during backoff
 - **WHEN** the user stops the profile while a reconnect is waiting

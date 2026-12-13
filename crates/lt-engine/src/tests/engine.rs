@@ -276,6 +276,41 @@ async fn start_creates_missing_devices_and_refuses_taken_names() {
     assert_eq!(h.devices.names(), ["video_in", "call_mic_play", "call_mic"]);
 }
 
+/// A microphone left on the server after its config entry is gone: its backing sink is not
+/// known from the config, so a run could hear its own translation. Runs refuse orphans.
+#[tokio::test(flavor = "multi_thread")]
+async fn start_refuses_an_orphan_device() {
+    let h = harness();
+    for (name, kind) in [
+        ("vm_play", EndpointKind::Sink),
+        ("vm", EndpointKind::Source),
+    ] {
+        lock(&h.devices.live).push(Endpoint {
+            name: name.into(),
+            description: "Old mic".into(),
+            kind,
+            managed: Some("vm".into()),
+        });
+    }
+    let message = h
+        .engine
+        .start(StartRequest::AdHoc(Direction {
+            output: Some("vm_play".into()),
+            ..Direction::new("vm", "en", "free")
+        }))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.contains(
+            "`vm` is left over from removed device `vm`; remove it: lt devices remove vm"
+        ),
+        "{message}"
+    );
+    assert!(h.engine.status().await.run.is_none());
+    assert_eq!(h.devices.names(), ["vm_play", "vm"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn profile_changes_follow_the_running_profile() {
     let h = harness();

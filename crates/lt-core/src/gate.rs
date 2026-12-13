@@ -4,12 +4,16 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use crate::audio::Chunk;
+use crate::audio::{CHUNK_DURATION, Chunk};
 
 /// Chunks kept from before sound starts (300 ms).
 pub const PREROLL_CHUNKS: usize = 3;
 /// How long after the last loud chunk audio is still sent.
 pub const HANGOVER: Duration = Duration::from_secs(1);
+/// Wall-clock margin for [`Gate::on_tick`] while chunks are still arriving: a chunk captured
+/// at `last_loud + HANGOVER` finishes recording one chunk later and crosses the capture buffer,
+/// so the previous chunk's start timestamp can trail wall-clock time by a few chunk periods.
+const TICK_MARGIN: Duration = CHUNK_DURATION.saturating_mul(4);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum GateAction {
@@ -41,7 +45,13 @@ enum State {
     /// No session; the first loud chunk opens one.
     Idle,
     /// A session is wanted. `ended` once end-of-stream was signalled for the current pause.
-    Open { last_loud: Instant, ended: bool },
+    /// `last_chunk` tracks the latest received chunk's capture time so [`Gate::on_tick`]
+    /// grants the delivery margin only while chunks are still arriving.
+    Open {
+        last_loud: Instant,
+        last_chunk: Instant,
+        ended: bool,
+    },
 }
 
 impl Gate {
@@ -65,13 +75,26 @@ impl Gate {
                 actions.push(GateAction::Open);
                 self.state = State::Open {
                     last_loud: at,
+                    last_chunk: at,
                     ended: true,
                 };
                 at
             }
-            State::Open { last_loud, ended } => {
+            State::Open {
+                last_loud,
+                last_chunk,
+                mut ended,
+            } => {
+                if !ended && at.saturating_duration_since(last_loud) > HANGOVER {
+                    ended = true;
+                    actions.push(GateAction::EndStream);
+                }
                 let last_loud = if loud { last_loud.max(at) } else { last_loud };
-                self.state = State::Open { last_loud, ended };
+                self.state = State::Open {
+                    last_loud,
+                    last_chunk: last_chunk.max(at),
+                    ended,
+                };
                 last_loud
             }
         };
@@ -88,7 +111,7 @@ impl Gate {
             actions.push(GateAction::Send(chunk));
         } else {
             self.remember(chunk);
-            self.silence(at, &mut actions);
+            self.silence(at, HANGOVER, &mut actions);
         }
         actions
     }
@@ -96,7 +119,19 @@ impl Gate {
     /// Advances the silence clock when no chunks arrive (capture stalled or unavailable).
     pub fn on_tick(&mut self, now: Instant) -> Vec<GateAction> {
         let mut actions = Vec::new();
-        self.silence(now, &mut actions);
+        let margin = match self.state {
+            State::Open {
+                last_loud,
+                last_chunk,
+                ..
+            } if last_chunk.saturating_duration_since(last_loud) < HANGOVER
+                && now.saturating_duration_since(last_chunk) <= TICK_MARGIN =>
+            {
+                TICK_MARGIN
+            }
+            _ => Duration::ZERO,
+        };
+        self.silence(now, HANGOVER + margin, &mut actions);
         actions
     }
 
@@ -116,12 +151,15 @@ impl Gate {
         }
     }
 
-    fn silence(&mut self, now: Instant, actions: &mut Vec<GateAction>) {
-        let State::Open { last_loud, ended } = &mut self.state else {
+    fn silence(&mut self, now: Instant, hangover: Duration, actions: &mut Vec<GateAction>) {
+        let State::Open {
+            last_loud, ended, ..
+        } = &mut self.state
+        else {
             return;
         };
         let quiet = now.saturating_duration_since(*last_loud);
-        if quiet > HANGOVER && !*ended {
+        if quiet > hangover && !*ended {
             *ended = true;
             actions.push(GateAction::EndStream);
         }
@@ -192,10 +230,10 @@ mod tests {
     fn m04_delayed_quiet_chunk_does_not_resume_an_ended_utterance() {
         let mut gate = Gate::new(IDLE);
         gate.on_chunk(chunk(0), true);
-        assert_eq!(gate.on_tick(at(1050)), [GateAction::EndStream]);
+        assert_eq!(gate.on_tick(at(1250)), [GateAction::EndStream]);
 
         let late_quiet = gate.on_chunk(chunk(1000), false);
-        let next_tick = gate.on_tick(at(1150));
+        let next_tick = gate.on_tick(at(1350));
         assert_eq!((log(&late_quiet), log(&next_tick)), (vec![], vec![]));
     }
 
@@ -240,7 +278,7 @@ mod tests {
             (1000, false, &["1000"]),
             (1000, true, &["1000"]),
             (1001, false, &["end"]),
-            (1001, true, &["1001"]),
+            (1001, true, &["end", "1001"]),
         ];
         for (offset, loud, expected) in cases {
             let mut gate = Gate::new(IDLE);
@@ -347,5 +385,75 @@ mod tests {
         assert_eq!(gate.on_session_ended(at(30_000)), Reconnect::Now);
         assert_eq!(log(&gate.on_tick(at(30_100))), ["end"]);
         assert_eq!(log(&gate.on_tick(at(90_000))), ["idle"]);
+    }
+
+    /// Replays wall-clock events in time order (a tick goes before a chunk delivered at the
+    /// same moment, the worst case): ticks every 100 ms up to `until`, and chunks as
+    /// `(delivered ms, captured ms, loud)`. Returns the log with delivery or tick times.
+    fn replay(chunks: &[(u64, u64, bool)], until: u64) -> Vec<(u64, String)> {
+        let mut gate = Gate::new(IDLE);
+        // (time, 0 for a tick and 1 for a delivery, captured at, loud)
+        let ticks = (100..=until).step_by(100).map(|ms| (ms, 0, 0, false));
+        let deliveries = chunks.iter().map(|&(d, c, loud)| (d, 1, c, loud));
+        let mut events: Vec<_> = ticks.chain(deliveries).collect();
+        events.sort_by_key(|&(ms, order, ..)| (ms, order));
+        events
+            .into_iter()
+            .flat_map(|(ms, order, captured, loud)| {
+                let actions = if order == 0 {
+                    gate.on_tick(at(ms))
+                } else {
+                    gate.on_chunk(chunk(captured), loud)
+                };
+                log(&actions).into_iter().map(move |l| (ms, l))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn stopped_capture_ends_the_utterance_at_the_first_tick_after_the_hangover() {
+        // One loud chunk, then nothing arrives any more.
+        let log = replay(&[(0, 0, true)], 2000);
+        assert_eq!(
+            log,
+            [
+                (0, "open".to_owned()),
+                (0, "0".to_owned()),
+                (1100, "end".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn sound_after_stopped_capture_starts_a_new_utterance_after_the_end() {
+        // Capture stops after the first chunk; a loud chunk labelled 1150 ms arrives at 1150
+        // ms, before the tick at 1300 ms.
+        let log = replay(&[(0, 0, true), (1150, 1150, true)], 1300);
+        let (times, kinds): (Vec<_>, Vec<_>) = log.into_iter().unzip();
+        assert_eq!(kinds, ["open", "0", "end", "1150"]);
+        // The end of the first phrase is not later than the new chunk.
+        assert!(times[2] <= times[3], "{times:?}");
+    }
+
+    #[test]
+    fn ticks_during_live_capture_do_not_cut_hangover_short() {
+        // Real capture stamps `captured_at` at the start of each 100 ms chunk and delivers it
+        // 50..150 ms later (the delay changes from chunk to chunk, in order). Ticks arrive
+        // every 100 ms in parallel and must neither end the utterance before the 10th
+        // hangover chunk (captured at +1000 ms) arrives nor lose or double any chunk.
+        let chunks: Vec<_> = (0..=14u64)
+            .map(|step| (step * 100 + 50 + (step * 37) % 100, step * 100, step == 0))
+            .collect();
+        let log = replay(&chunks, 1600);
+        let kinds: Vec<_> = log.iter().map(|(_, l)| l.as_str()).collect();
+        let expected: Vec<String> = ["open"]
+            .into_iter()
+            .map(str::to_owned)
+            .chain((0..=1000).step_by(100).map(|ms: u64| ms.to_string()))
+            .chain(["end".to_owned()])
+            .collect();
+        assert_eq!(kinds, expected);
+        let delivered_last_hangover = log.iter().find(|(_, l)| l == "1000").unwrap().0;
+        assert!(log.last().unwrap().0 >= delivered_last_hangover, "{log:?}");
     }
 }

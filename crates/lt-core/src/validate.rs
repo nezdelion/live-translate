@@ -189,6 +189,8 @@ impl Validator<'_> {
                     path.clone(),
                     "id must be 1-48 ASCII letters, digits, `_`, `-` or `.`",
                 );
+            } else if device.id.ends_with(".monitor") {
+                self.error(path.clone(), "id must not end in `.monitor`");
             }
             let description = &device.description;
             let description_ok = (1..=64).contains(&description.chars().count())
@@ -233,6 +235,12 @@ impl Validator<'_> {
     fn direction(&mut self, path: &str, d: &Direction) {
         if d.target.is_empty() {
             self.error(format!("{path}.target"), "target language is empty");
+        }
+        if let Some(sink) = d.source.strip_suffix(".monitor") {
+            self.error(
+                format!("{path}.source"),
+                format!("use the sink name `{sink}`, not its monitor"),
+            );
         }
         self.range(path, "speed", d.speed, &SPEED);
         self.range(path, "gate_db", d.gate_db, &GATE_DB);
@@ -319,8 +327,7 @@ impl Validator<'_> {
     /// The sink whose audio a source carries: a sink itself (via its monitor), or the
     /// playback sink behind a virtual microphone.
     fn captured_sink(&self, source: &str) -> String {
-        let name = source.strip_suffix(".monitor").unwrap_or(source);
-        self.config.played_sink(name)
+        self.config.played_sink(source)
     }
 }
 
@@ -554,6 +561,9 @@ mod tests {
         let mut bad_device_id = base();
         bad_device_id.devices[0].id = "video in".into();
         bad_device_id.profiles.clear();
+        let mut monitor_device_id = base();
+        monitor_device_id.devices[0].id = "line.monitor".into();
+        monitor_device_id.profiles.clear();
         let mut bad_description = base();
         bad_description.devices[0].description = "Video \"In\"".into();
         let mut long_description = base();
@@ -649,6 +659,11 @@ mod tests {
                 "devices.video in: id must be 1-48 ASCII letters, digits, `_`, `-` or `.`",
             ),
             (
+                "device id ending in .monitor",
+                monitor_device_id,
+                "devices.line.monitor: id must not end in `.monitor`",
+            ),
+            (
                 "quote in description",
                 bad_description,
                 "devices.video_in.description: description must be 1-64 printable characters without `\"`, `'` or `\\`",
@@ -683,15 +698,9 @@ mod tests {
                 "profiles.video: feedback loop: direction A plays into `translated_play`, which direction B captures",
             ),
             (
-                "loop through a sink monitor",
-                duplex(
-                    Direction {
-                        output: Some("video_in".into()),
-                        ..Direction::new("alsa_input.mic", "en", "paid")
-                    },
-                    Direction::new("video_in.monitor", "ru", "free"),
-                ),
-                "profiles.video: feedback loop: direction A plays into `video_in`, which direction B captures",
+                "sink monitor as source",
+                with_direction(|d| d.source = "video_in.monitor".into()),
+                "profiles.video.A.source: use the sink name `video_in`, not its monitor",
             ),
             (
                 "own output captured",

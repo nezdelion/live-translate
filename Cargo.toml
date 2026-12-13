@@ -31,6 +31,7 @@ lt-secrets = { path = "crates/lt-secrets" }
 lt-engine = { path = "crates/lt-engine" }
 lt-bootstrap = { path = "crates/lt-bootstrap" }
 lt-testkit = { path = "crates/lt-testkit" }
+lt-e2e = { path = "crates/lt-e2e" }
 
 async-trait = "0.1"
 base64 = "0.22"
@@ -55,3 +56,9 @@ webpki-roots = "0.26"
 rcgen = "0.14"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 url = "2"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

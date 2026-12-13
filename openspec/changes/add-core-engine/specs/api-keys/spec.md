@@ -22,7 +22,7 @@ The system SHALL manage API keys as named entries, each with a unique name, the 
 - **THEN** the system rejects it and nothing changes
 
 ### Requirement: Replace and remove keys
-Replacing SHALL change only the stored value. Removing SHALL be refused while any profile references the key (listing those profiles); otherwise the key SHALL stop resolving immediately and its stored value SHALL be deleted. A removed or replaced value SHALL never be resolved again, even if a later deletion of it failed or the process was interrupted.
+Replacing SHALL change only the stored value. Removing SHALL be refused while any profile references the key (listing those profiles); otherwise the key SHALL stop resolving immediately and its stored value SHALL be deleted. A removed or replaced value SHALL never be resolved again, even if a later deletion of it failed or the process was interrupted. Removing an unknown key SHALL fail, unless `--if-exists` is given (exit 0).
 
 #### Scenario: Remove referenced key
 - **WHEN** the user removes key `free` used by profile `video`

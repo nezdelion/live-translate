@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# Runs the end-to-end suite of `lt` (crates/lt-cli/tests/e2e) in its own network, PID and
+# mount namespaces: only loopback exists, every process of the run dies with the test binary,
+# and the temp base is removed afterwards.
+#
+#   scripts/e2e                 the whole suite
+#   scripts/e2e fresh::         tests whose name contains `fresh::` (libtest filters)
+#   scripts/e2e --self-test     runs a victim test through this script, kills its test binary
+#                               from outside and checks that no process and no temp file of
+#                               that run remains
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# Processes in the PID namespace with inode $1, as `pid name`.
+members() {
+    local p
+    for p in /proc/[0-9]*; do
+        if [[ $(stat -L -c %i "$p/ns/pid" 2>/dev/null) == "$1" ]]; then
+            echo "${p#/proc/} $(cat "$p/comm" 2>/dev/null)"
+        fi
+    done
+}
+
+# Globals, as the EXIT trap reads them.
+self_test() {
+    unshare='' base=''
+    dir=$(mktemp -d /tmp/lt-e2e.XXXXXX)
+    ready=$dir/victim-ready
+    # The victim run goes through the normal path below, cleanup included.
+    LT_E2E_VICTIM_READY=$ready "$PWD/scripts/e2e" --exact harness::self_test_victim \
+        --nocapture &
+    runner=$!
+    # Only when a check fails: end the victim run (unshare ignores SIGTERM while it waits).
+    abort() {
+        local u=${unshare:-$(pgrep -P "$runner" -x unshare 2>/dev/null || true)}
+        if [[ -n $u ]]; then kill -KILL "$u" 2>/dev/null || true; fi
+        kill -TERM "$runner" 2>/dev/null || true
+        wait "$runner" 2>/dev/null || true
+        if [[ -n $base ]]; then rm -rf "$base"; fi
+        rm -rf "$dir"
+    }
+    trap abort EXIT
+    # Includes building the suite.
+    for _ in $(seq 6000); do
+        [[ -z $unshare ]] && unshare=$(pgrep -P "$runner" -x unshare 2>/dev/null || true)
+        [[ -s $ready ]] && break
+        kill -0 "$runner" 2>/dev/null || { echo "self-test: victim ended early" >&2; exit 1; }
+        sleep 0.1
+    done
+    [[ -s $ready ]] || { echo "self-test: victim never got ready" >&2; exit 1; }
+    base=$(<"$ready")
+    unshare=$(pgrep -P "$runner" -x unshare)
+    shell=$(pgrep -P "$unshare")
+    victim=$(pgrep -P "$shell")
+    pidns=$(stat -L -c %i "/proc/$shell/ns/pid")
+    running=$(members "$pidns")
+    echo "self-test: processes of the victim run before the kill:"
+    sed 's/^/  /' <<<"$running"
+    for name in pipewire wireplumber pipewire-pulse lt sleep; do
+        grep -q " $name\$" <<<"$running" || { echo "self-test: no $name running" >&2; exit 1; }
+    done
+    [[ -d $base ]] || { echo "self-test: no temp base $base" >&2; exit 1; }
+    kill -KILL "$victim"
+    # The runner's own exit removes the base.
+    wait "$runner" || true
+    left=$(members "$pidns")
+    if [[ -n $left ]]; then
+        echo "self-test: FAILED, processes left:" >&2
+        echo "$left" >&2
+        exit 1
+    fi
+    if [[ -e $base ]]; then
+        echo "self-test: FAILED, $base remains" >&2
+        exit 1
+    fi
+    trap - EXIT
+    rm -rf "$dir"
+    echo "self-test: ok, no process and no temp file of the victim run remain"
+}
+
+if [[ ${1-} == --self-test ]]; then
+    self_test
+    exit
+fi
+
+# Prints the executable cargo built for the target named $1 (JSON messages on stdin).
+executable() {
+    grep "\"name\":\"$1\"" | grep -o '"executable":"[^"]*"' | tail -n 1 | cut -d '"' -f 4
+}
+
+probe=$(cargo build -p lt-e2e --bin lt-e2e-probe --message-format=json-render-diagnostics |
+    executable lt-e2e-probe)
+suite=$(cargo test -p lt-cli --test e2e --no-run --message-format=json-render-diagnostics |
+    executable e2e)
+[[ -x $probe && -x $suite ]] || { echo "e2e: build did not produce the binaries" >&2; exit 1; }
+
+base=$(mktemp -d /tmp/lt-e2e.XXXXXX)
+trap 'rm -rf "$base"' EXIT
+export LT_E2E_BASE=$base
+export LT_E2E_PROBE=$probe
+export LT_E2E_NETNS=$(stat -L -c %i /proc/self/ns/net)
+export LT_E2E_PIDNS=$(stat -L -c %i /proc/self/ns/pid)
+
+# The shell stays PID 1 of the namespace (no exec of the last command) and only waits for
+# the test binary; when it exits or is killed, the kernel kills everything else inside.
+# Empty tmpfs mounts hide the host's /run (user PipeWire/Pulse/bus sockets, system bus,
+# systemd-resolved) and the user's config/local/cache dirs before the suite starts.
+# Capabilities are kept only for `mount` and `ip`: the tests run without any
+# (gnome-keyring-daemon refuses to start with capabilities it cannot drop).
+isolated=(unshare --map-current-user --keep-caps --net --pid --fork --kill-child --mount
+    --mount-proc sh -c '
+        set -e
+        for d in /run "$HOME/.config" "$HOME/.local" "$HOME/.cache"; do
+            if [ -d "$d" ]; then mount -n -t tmpfs tmpfs "$d"; fi
+        done
+        ip link set lo up
+        status=0
+        setpriv --inh-caps=-all --ambient-caps=-all "$0" "$@" || status=$?
+        exit "$status"
+    ')
+
+# The victim of the self-test runs only when the self-test asks for it.
+skip=(--skip self_test_victim)
+if [[ -n ${LT_E2E_VICTIM_READY-} ]]; then skip=(); fi
+"${isolated[@]}" "$suite" --ignored --test-threads=4 "${skip[@]}" "$@"

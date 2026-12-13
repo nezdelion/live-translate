@@ -704,13 +704,18 @@ impl Direction {
             unreachable!("only a live session ends");
         };
         self.seal_generation();
-        if now().saturating_duration_since(live.since) >= STABLE {
+        let stable = now().saturating_duration_since(live.since) >= STABLE;
+        if stable {
             self.failures = 0;
-        } else if error.is_some() {
+        } else {
+            if error.is_none() {
+                self.r
+                    .warn("session ended: closed by the service shortly after setup".to_owned());
+            }
             self.failures += 1;
         }
         match self.r.gate.on_session_ended(now()) {
-            Reconnect::Now if error.is_none() || self.failures == 0 => {
+            Reconnect::Now if self.failures == 0 => {
                 self.admit_connect(Phase::Reconnecting);
             }
             Reconnect::Now => {

@@ -290,6 +290,8 @@ pub enum ApiError {
     #[error("config changed meanwhile")]
     StaleDraft,
     #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
     Failed(String),
 }
 

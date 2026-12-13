@@ -27,7 +27,13 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("lt-cli", &["lt-engine", "lt-bootstrap"]),
     // Test fakes; only ever a dev-dependency.
     ("lt-testkit", &["lt-core", "lt-platform"]),
+    // End-to-end harness; see DEV_ONLY.
+    ("lt-e2e", &[]),
 ];
+
+/// Workspace crates allowed only as dev-dependencies: no normal or build edge may lead to
+/// them, whatever `ALLOWED` says.
+const DEV_ONLY: &[&str] = &["lt-e2e"];
 
 /// External crates the pure core may use: no I/O, no runtime, no platform bindings.
 const CORE_EXTERNAL: &[&str] = &[
@@ -75,6 +81,10 @@ fn workspace_follows_dependency_rule() {
             continue;
         };
         for dep in list {
+            if DEV_ONLY.contains(&dep.as_str()) {
+                violations.push(format!("{name} may use {dep} only as a dev-dependency"));
+                continue;
+            }
             let internal = allowed.contains_key(dep.as_str());
             let forbidden = if internal {
                 !ours.contains(&dep.as_str())

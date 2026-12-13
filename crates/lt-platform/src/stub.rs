@@ -44,7 +44,11 @@ impl DeviceBackend for StubDevices {
         Err(PlatformError::Unsupported)
     }
 
-    async fn remove(&self, _: &str) -> Result<(), PlatformError> {
+    async fn remove(&self, _: &str) -> Result<bool, PlatformError> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn check_persistence(&self) -> Result<(), PlatformError> {
         Err(PlatformError::Unsupported)
     }
 

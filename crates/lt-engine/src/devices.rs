@@ -156,47 +156,78 @@ pub(crate) fn persist(ctx: &Ctx, id: &str, persist: bool) -> Result<(), ApiError
 
 /// Whether `direction` captures or plays through any endpoint of a device.
 fn uses(direction: &Direction, names: &[String]) -> bool {
-    let source = direction
-        .source
-        .strip_suffix(".monitor")
-        .unwrap_or(&direction.source);
-    names.iter().any(|name| {
-        name == source
-            || name == &direction.source
-            || direction.output.as_deref() == Some(name.as_str())
-    })
+    names.contains(&direction.source)
+        || direction
+            .output
+            .as_deref()
+            .is_some_and(|out| names.iter().any(|name| name == out))
 }
 
-/// Removes a managed device (or an orphan): endpoints first, then config and persistence.
-pub(crate) fn remove(ctx: &Ctx, id: &str) -> Result<(), ApiError> {
-    let tx = ctx.store.begin()?;
-    let before = tx.config()?;
-    let names = before
-        .device(id)
-        .map_or_else(|| vec![id.to_owned()], Device::endpoint_names);
-    if before.device(id).is_some() {
-        let users: Vec<_> = before
-            .profiles
-            .iter()
-            .filter(|p| p.directions.iter().any(|d| uses(d, &names)))
-            .map(|p| format!("`{}`", p.name))
-            .collect();
-        if !users.is_empty() {
-            return Err(failed(format!(
-                "device `{id}` is used by profile {}",
-                users.join(", ")
-            )));
-        }
-    }
+fn check_active_run(tx: &Tx, id: &str, names: &[String]) -> Result<(), ApiError> {
     if let Some(run) = &tx.run
-        && run.endpoints.iter().any(|e| names.contains(e))
+        && run.endpoints.iter().any(|e| names.iter().any(|n| n == e))
     {
         return Err(match tx.other_run() {
             Some(other) => ApiError::RunElsewhere(other.clone()),
             None => failed(format!("device `{id}` is used by the running translation")),
         });
     }
-    wait(ctx.devices.remove(id)).map_err(|e| platform(&e))?;
+    Ok(())
+}
+
+/// Removes a managed device (or an orphan): checks active run, profiles and persistence
+/// ownership first, then unloads live endpoints and updates config and persistence.
+pub(crate) fn remove(ctx: &Ctx, id: &str) -> Result<(), ApiError> {
+    let tx = ctx.store.begin()?;
+    let before = tx.config()?;
+    let in_config = before.device(id).is_some();
+    let mut names = before.device(id).map_or_default(Device::endpoint_names);
+    if in_config {
+        if !names.iter().any(|n| n == id) {
+            names.push(id.to_owned());
+        }
+        check_active_run(&tx, id, &names)?;
+    }
+    let live = wait(ctx.devices.list()).map_err(|e| platform(&e))?;
+    let live_managed: Vec<String> = live
+        .iter()
+        .filter(|e| e.managed.as_deref() == Some(id))
+        .map(|e| e.name.clone())
+        .collect();
+    if !in_config && live_managed.is_empty() {
+        if live.iter().any(|e| e.name == id && e.managed.is_none()) {
+            return Err(platform(&PlatformError::NotManaged(id.to_owned())));
+        }
+        return Err(ApiError::NotFound(format!("unknown device `{id}`")));
+    }
+    for name in live_managed {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    if !names.iter().any(|n| n == id) {
+        names.push(id.to_owned());
+    }
+    check_active_run(&tx, id, &names)?;
+    let users: Vec<_> = before
+        .profiles
+        .iter()
+        .filter(|p| p.directions.iter().any(|d| uses(d, &names)))
+        .map(|p| format!("`{}`", p.name))
+        .collect();
+    if !users.is_empty() {
+        return Err(failed(format!(
+            "device `{id}` is used by profile {}",
+            users.join(", ")
+        )));
+    }
+    if in_config {
+        wait(ctx.devices.check_persistence()).map_err(|e| platform(&e))?;
+    }
+    let removed_live = wait(ctx.devices.remove(id)).map_err(|e| platform(&e))?;
+    if !in_config && !removed_live {
+        return Err(ApiError::NotFound(format!("unknown device `{id}`")));
+    }
     let mut after = before.clone();
     after.devices.retain(|d| d.id != id);
     if after != before {
@@ -234,8 +265,15 @@ pub(crate) async fn ensure(
         {
             Some(device) if !devices.iter().any(|d| d.id == device.id) => devices.push(device),
             Some(_) => {}
-            None if live.iter().any(|e| e.name == name) => {}
-            None => return Err(failed(format!("endpoint `{name}` not found"))),
+            None => match live.iter().find(|e| e.name == name) {
+                Some(e) if let Some(id) = &e.managed => {
+                    return Err(failed(format!(
+                        "`{name}` is left over from removed device `{id}`; remove it: lt devices remove {id}"
+                    )));
+                }
+                Some(_) => {}
+                None => return Err(failed(format!("endpoint `{name}` not found"))),
+            },
         }
     }
     // Check everything before changing anything.

@@ -287,7 +287,7 @@ async fn m02_backoff_counts_failed_setup_and_resets_after_stable_goaway() {
             settle().await;
             tokio::time::advance(Duration::from_millis(1300)).await;
         } else {
-            tokio::time::advance(Duration::from_secs(5)).await;
+            tokio::time::advance(Duration::from_secs(11)).await;
             feed.send(chunk(2, true)).unwrap();
             settle().await;
             h.kind.end(0);
@@ -467,6 +467,9 @@ async fn r08_closing_a_replacement_during_a_drain_seals_its_held_audio() {
             feed.send(chunk(2, true)).unwrap();
         } else {
             h.kind.end(1);
+            settle().await;
+            // Early clean close within STABLE backs off before opening the replacement.
+            tokio::time::advance(Duration::from_secs(2)).await;
         }
         settle().await;
         assert_eq!(h.kind.session_count(), 3);
@@ -594,7 +597,7 @@ async fn r21_normal_close_after_failed_connects_reconnects_immediately() {
     assert_eq!(h.kind.connects.load(Ordering::SeqCst), 4);
     assert_eq!(h.kind.session_count(), 1);
 
-    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::time::advance(Duration::from_secs(11)).await;
     feed.send(chunk(2, true)).unwrap();
     settle().await;
     h.kind.end(0);
@@ -602,6 +605,42 @@ async fn r21_normal_close_after_failed_connects_reconnects_immediately() {
     assert_eq!(
         h.kind.connects.load(Ordering::SeqCst),
         5,
-        "normal closure during recent speech inherited earlier setup backoff"
+        "normal closure of a stable session during recent speech inherited earlier setup backoff"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn early_clean_close_backs_off_and_warns() {
+    let h = Harness::new(Some(CONFIG));
+    let mut events = h.engine.subscribe();
+    let feed = start(&h).await;
+    feed.send(chunk(1, true)).unwrap();
+    settle().await;
+    assert_eq!(h.kind.connects.load(Ordering::SeqCst), 1);
+
+    // A clean close within 10 s of setup counts as a failed connect: backoff and warning.
+    tokio::time::advance(Duration::from_secs(2)).await;
+    feed.send(chunk(2, true)).unwrap();
+    settle().await;
+    h.kind.end(0);
+    settle().await;
+    assert_eq!(
+        h.kind.connects.load(Ordering::SeqCst),
+        1,
+        "early clean close must not reconnect immediately"
+    );
+    tokio::time::advance(Duration::from_secs(2)).await;
+    settle().await;
+    assert_eq!(
+        h.kind.connects.load(Ordering::SeqCst),
+        2,
+        "reconnect happens after the backoff delay"
+    );
+    let warned = drain(&mut events).iter().any(|e| {
+        matches!(
+            &e.kind,
+            EventKind::Warning { message, .. } if message.contains("session ended")
+        )
+    });
+    assert!(warned, "early clean close must emit a warning");
 }

@@ -309,6 +309,14 @@ async fn key_values_come_from_the_prompt_only() {
         "{out}"
     );
     assert!(!out.contains("s3cret") && !env.screen.err().contains("s3cret"));
+
+    // A taken name is refused before the prompt (no secret is scripted).
+    assert_eq!(env.lt("keys add work --tier paid").await, FAILED);
+    assert!(
+        env.screen.err().contains("key `work` already exists"),
+        "{}",
+        env.screen.err()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -408,7 +416,7 @@ async fn fatal_error_prints_the_error_and_usage_with_exit_1() {
     assert!(
         env.screen
             .err()
-            .contains("error: direction A (key `paid`): API key not valid")
+            .contains("error: direction A (key `paid`): invalid key: API key not valid")
     );
     assert!(env.screen.out().contains("usage:"));
 }
@@ -690,5 +698,222 @@ async fn r22_ctrl_c_during_start_does_not_report_an_earlier_fatal_run() {
         ),
         (OK, false, false),
         "a user-cancelled startup must not print a previous run's error or usage"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn remove_unknown_and_if_exists() {
+    use lt_engine::ports::{Endpoint, EndpointKind};
+
+    let env = Env::new();
+    env.devices.foreign("speaker", EndpointKind::Sink);
+    lock(&env.devices.live).push(Endpoint {
+        name: "ghost".into(),
+        description: "Ghost".into(),
+        kind: EndpointKind::Sink,
+        managed: Some("ghost".into()),
+    });
+
+    let clear = |env: &Env| {
+        lock(&env.screen.out).clear();
+        lock(&env.screen.err).clear();
+    };
+
+    // Unknown device fails naming the id; --if-exists exits 0 noting nothing to remove.
+    assert_eq!(env.lt("devices remove vidoe_in").await, FAILED);
+    assert!(env.screen.out().is_empty(), "stdout: {}", env.screen.out());
+    assert!(
+        env.screen.err().contains("vidoe_in"),
+        "stderr: {}",
+        env.screen.err()
+    );
+    clear(&env);
+    assert_eq!(env.lt("devices remove vidoe_in --if-exists").await, OK);
+    assert!(
+        env.screen.out().contains("nothing to remove")
+            || env.screen.err().contains("nothing to remove"),
+        "out: {} err: {}",
+        env.screen.out(),
+        env.screen.err()
+    );
+
+    // Orphan is still removed with exit 0; removing it a second time fails without --if-exists.
+    clear(&env);
+    assert_eq!(env.lt("devices remove ghost").await, OK);
+    assert!(!env.devices.names().contains(&"ghost".to_owned()));
+    clear(&env);
+    assert_eq!(env.lt("devices remove ghost").await, FAILED);
+    assert!(
+        env.screen.err().contains("ghost"),
+        "stderr: {}",
+        env.screen.err()
+    );
+    clear(&env);
+    assert_eq!(env.lt("devices remove ghost --if-exists").await, OK);
+    assert!(
+        env.screen.out().contains("nothing to remove")
+            || env.screen.err().contains("nothing to remove"),
+        "out: {} err: {}",
+        env.screen.out(),
+        env.screen.err()
+    );
+
+    // Foreign and referenced devices stay errors even with --if-exists.
+    clear(&env);
+    assert_eq!(env.lt("devices remove speaker --if-exists").await, FAILED);
+    assert!(
+        env.screen.err().contains("not managed"),
+        "stderr: {}",
+        env.screen.err()
+    );
+    clear(&env);
+    assert_eq!(env.lt("devices remove video_in --if-exists").await, FAILED);
+    assert!(
+        env.screen.err().contains("video"),
+        "stderr: {}",
+        env.screen.err()
+    );
+
+    // Unknown key fails naming the key; --if-exists exits 0; referenced key still fails.
+    clear(&env);
+    assert_eq!(env.lt("keys remove missing_key").await, FAILED);
+    assert!(
+        env.screen.err().contains("missing_key"),
+        "stderr: {}",
+        env.screen.err()
+    );
+    clear(&env);
+    assert_eq!(env.lt("keys remove missing_key --if-exists").await, OK);
+    clear(&env);
+    assert_eq!(env.lt("keys remove paid --if-exists").await, FAILED);
+    assert!(
+        env.screen.err().contains("video"),
+        "stderr: {}",
+        env.screen.err()
+    );
+
+    // Unknown profile fails naming the profile; --if-exists exits 0.
+    clear(&env);
+    assert_eq!(env.lt("profiles delete missing_profile").await, FAILED);
+    assert!(
+        env.screen.err().contains("missing_profile"),
+        "stderr: {}",
+        env.screen.err()
+    );
+    clear(&env);
+    assert_eq!(
+        env.lt("profiles delete missing_profile --if-exists").await,
+        OK
+    );
+}
+
+#[test]
+fn checks_render_valid_provider_error_kinds_and_local_problems() {
+    use lt_engine::api::{KeyCheck, KeyProblem};
+    use lt_engine::config::Tier;
+    use lt_engine::provider::{ProviderError, ProviderErrorKind};
+
+    let entry = |name: &str, result: Result<(), KeyProblem>| KeyCheck {
+        name: name.into(),
+        provider: "gemini".into(),
+        tier: Tier::Paid,
+        result,
+    };
+    let rendered = crate::show::checks(&[
+        entry("good", Ok(())),
+        entry(
+            "bad",
+            Err(KeyProblem::Provider(ProviderError::new(
+                ProviderErrorKind::InvalidKey,
+                "API key not valid",
+            ))),
+        ),
+        entry(
+            "denied",
+            Err(KeyProblem::Provider(ProviderError::new(
+                ProviderErrorKind::PermissionDenied,
+                "does not have permission",
+            ))),
+        ),
+        entry(
+            "badcfg",
+            Err(KeyProblem::Provider(ProviderError::new(
+                ProviderErrorKind::ModelConfig,
+                "invalid argument",
+            ))),
+        ),
+        entry(
+            "quota",
+            Err(KeyProblem::Provider(ProviderError::new(
+                ProviderErrorKind::Quota,
+                "exceeded your current quota",
+            ))),
+        ),
+        entry(
+            "net",
+            Err(KeyProblem::Provider(ProviderError::new(
+                ProviderErrorKind::Network,
+                "cannot connect to ws://127.0.0.1:1",
+            ))),
+        ),
+        entry(
+            "srv",
+            Err(KeyProblem::Provider(ProviderError::new(
+                ProviderErrorKind::Server,
+                "internal error",
+            ))),
+        ),
+        entry(
+            "unsup",
+            Err(KeyProblem::Provider(ProviderError::new(
+                ProviderErrorKind::Unsupported,
+                "no REST endpoint",
+            ))),
+        ),
+        entry("empty", Err(KeyProblem::Unusable("no value".into()))),
+        entry(
+            "stale",
+            Err(KeyProblem::Unusable("not approved for 127.0.0.1".into())),
+        ),
+    ]);
+
+    assert_eq!(
+        rendered,
+        [
+            "good: valid",
+            "bad: invalid key: API key not valid",
+            "denied: permission denied: does not have permission",
+            "badcfg: model or configuration error: invalid argument",
+            "quota: quota exceeded: exceeded your current quota",
+            "net: network or TLS error: cannot connect to ws://127.0.0.1:1",
+            "srv: server error: internal error",
+            "unsup: unsupported: no REST endpoint",
+            "empty: no value",
+            "stale: not approved for 127.0.0.1",
+        ]
+        .join("\n")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn fatal_run_error_names_direction_key_kind_and_reason() {
+    let env = Env::new();
+    let engine = env.engine();
+    let screen = env.screen.clone();
+    env.kind.script(lt_testkit::Connect::Fail(fatal()));
+    let cli = tokio::spawn(async move { lt_with(engine, screen, "run video").await });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !env.screen.out().contains("A waiting for sound") {
+            tokio::task::yield_now().await;
+        }
+        env.audio.feed("video_in").send(chunk(1, true)).unwrap();
+    })
+    .await
+    .expect("run reached waiting for sound");
+    assert_eq!(cli.await.unwrap(), FAILED);
+    let err = env.screen.err();
+    assert!(
+        err.contains("error: direction A (key `paid`): invalid key: API key not valid"),
+        "stderr: {err}"
     );
 }

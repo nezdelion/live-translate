@@ -34,7 +34,7 @@ pub fn devices(list: &DeviceList) -> String {
         let presence = match status.presence {
             Presence::Present => "present",
             Presence::Missing => "missing",
-            Presence::Partial => "partly present",
+            Presence::Partial => "partially removed",
         };
         let persist = if d.persist { ", persistent" } else { "" };
         let _ = writeln!(
@@ -168,7 +168,7 @@ pub fn checks(list: &[KeyCheck]) -> String {
     list.iter()
         .map(|c| {
             let line = match &c.result {
-                Ok(()) => format!("{}: ok", c.name),
+                Ok(()) => format!("{}: valid", c.name),
                 Err(KeyProblem::Provider(e)) => format!("{}: {e}", c.name),
                 Err(KeyProblem::Unusable(why)) => format!("{}: {why}", c.name),
             };

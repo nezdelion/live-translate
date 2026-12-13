@@ -82,7 +82,12 @@ enum DevicesCommand {
     /// Keeps a device across audio server restarts, or not.
     Persist { id: String, state: OnOff },
     /// Removes a device (or an orphaned endpoint left by an earlier run).
-    Remove { id: String },
+    Remove {
+        id: String,
+        /// Succeed without changes when no such device exists.
+        #[arg(long)]
+        if_exists: bool,
+    },
     /// Rewrites the persistence file from the config and lists orphaned endpoints.
     Reconcile,
 }
@@ -147,11 +152,12 @@ enum KeysCommand {
         none: bool,
     },
     /// Allows a key to be sent to its provider's current endpoints after they changed.
-    Approve {
-        name: String,
-    },
+    Approve { name: String },
     Remove {
         name: String,
+        /// Succeed without changes when no such key exists.
+        #[arg(long)]
+        if_exists: bool,
     },
     /// Verifies every key with its provider (nothing is billed).
     Check,
@@ -166,9 +172,19 @@ enum TierArg {
 #[derive(Subcommand)]
 enum ProfilesCommand {
     List,
-    Show { name: String },
-    Rename { old: String, new: String },
-    Delete { name: String },
+    Show {
+        name: String,
+    },
+    Rename {
+        old: String,
+        new: String,
+    },
+    Delete {
+        name: String,
+        /// Succeed without changes when no such profile exists.
+        #[arg(long)]
+        if_exists: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -225,6 +241,20 @@ fn done(console: &mut dyn Console, result: Result<(), ApiError>) -> u8 {
     match result {
         Ok(()) => OK,
         Err(e) => fail(console, &e),
+    }
+}
+
+fn removed(
+    console: &mut dyn Console,
+    result: Result<Vec<String>, ApiError>,
+    if_exists: bool,
+) -> u8 {
+    match result {
+        Err(ApiError::NotFound(msg)) if if_exists => {
+            console.out(&format!("{msg}; nothing to remove"));
+            OK
+        }
+        other => warnings(console, other),
     }
 }
 
@@ -303,7 +333,11 @@ async fn devices(engine: &EngineHandle, console: &mut dyn Console, command: Devi
             console,
             engine.persist_device(&id, matches!(state, OnOff::On)).await,
         ),
-        DevicesCommand::Remove { id } => done(console, engine.remove_device(&id).await),
+        DevicesCommand::Remove { id, if_exists } => removed(
+            console,
+            engine.remove_device(&id).await.map(|()| Vec::new()),
+            if_exists,
+        ),
         DevicesCommand::Reconcile => match engine.reconcile_devices().await {
             Ok(list) => {
                 console.out("persistence file updated");
@@ -382,7 +416,25 @@ async fn keys(engine: &EngineHandle, console: &mut dyn Console, command: KeysCom
             env,
             replace,
         } => {
-            let value = match console.secret(&format!("value of key `{name}`: ")) {
+            // Fail before asking for a secret that would be refused anyway.
+            if !replace
+                && let Ok(list) = engine.keys().await
+                && list.iter().any(|key| key.name == name)
+            {
+                console.err(&format!(
+                    "error: key `{name}` already exists; \
+                     use --replace to change its value or `lt keys remove {name}` first"
+                ));
+                return FAILED;
+            }
+            let prompt = match &env {
+                Some(var) if !replace => format!(
+                    "Paste the API key for `{name}` (input is hidden), \
+                     or press Enter to read it from ${var}: "
+                ),
+                _ => format!("Paste the API key for `{name}` (input is hidden): "),
+            };
+            let value = match console.secret(&prompt) {
                 Ok(value) => value.trim().to_owned(),
                 Err(e) => {
                     console.err(&format!("error: reading the key value: {e}"));
@@ -390,7 +442,7 @@ async fn keys(engine: &EngineHandle, console: &mut dyn Console, command: KeysCom
                 }
             };
             if value.is_empty() && (replace || env.is_none()) {
-                console.err("error: no key value given");
+                console.err("error: no API key pasted");
                 return FAILED;
             }
             let request = AddKey {
@@ -411,7 +463,9 @@ async fn keys(engine: &EngineHandle, console: &mut dyn Console, command: KeysCom
             warnings(console, engine.set_key_env(&name, var).await)
         }
         KeysCommand::Approve { name } => warnings(console, engine.approve_key(&name).await),
-        KeysCommand::Remove { name } => warnings(console, engine.remove_key(&name).await),
+        KeysCommand::Remove { name, if_exists } => {
+            removed(console, engine.remove_key(&name).await, if_exists)
+        }
         KeysCommand::Check => match engine.check_keys().await {
             Ok(report) => {
                 console.out(&show::checks(&report.checks));
@@ -461,7 +515,11 @@ async fn profiles(
         ProfilesCommand::Rename { old, new } => {
             done(console, engine.rename_profile(&old, &new).await)
         }
-        ProfilesCommand::Delete { name } => done(console, engine.delete_profile(&name).await),
+        ProfilesCommand::Delete { name, if_exists } => removed(
+            console,
+            engine.delete_profile(&name).await.map(|()| Vec::new()),
+            if_exists,
+        ),
     }
 }
 

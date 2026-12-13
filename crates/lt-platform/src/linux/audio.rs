@@ -217,16 +217,19 @@ fn pump(
 ) {
     let mut pcm = Vec::with_capacity(CHUNK_SAMPLES);
     let mut seen_disc = discontinuity.load(Ordering::Acquire);
+    let mut next_at: Option<Instant> = None;
     while !stop.load(Ordering::Relaxed) {
         thread::sleep(Duration::from_millis(10));
         let disc = discontinuity.load(Ordering::Acquire);
         if disc != seen_disc {
             seen_disc = disc;
             pcm.clear();
+            next_at = None;
         }
         let lost = dropped.swap(0, Ordering::Relaxed);
         if lost > 0 {
             pcm.clear();
+            next_at = None;
             queue.lose(Duration::from_secs_f64(lost as f64 / f64::from(INPUT_RATE)));
         }
         while let Ok(sample) = ring.pop() {
@@ -234,10 +237,25 @@ fn pump(
             if pcm.len() == CHUNK_SAMPLES {
                 // The chunk started this long ago: its own length plus what is still queued.
                 let behind = (CHUNK_SAMPLES + ring.slots()) as f64 / f64::from(INPUT_RATE);
+                let estimated = Instant::now()
+                    .checked_sub(Duration::from_secs_f64(behind))
+                    .expect("monotonic clock is past the chunk start");
+                // Keep continuous chunks spaced by exact CHUNK_DURATION so pump sleep jitter
+                // does not push the 10th hangover chunk past the 1.0 s boundary.
+                let captured_at = match next_at {
+                    Some(expected)
+                        if expected
+                            .max(estimated)
+                            .duration_since(expected.min(estimated))
+                            < CHUNK_DURATION =>
+                    {
+                        expected
+                    }
+                    _ => estimated,
+                };
+                next_at = Some(captured_at + CHUNK_DURATION);
                 queue.push_chunk(Chunk {
-                    captured_at: Instant::now()
-                        .checked_sub(Duration::from_secs_f64(behind))
-                        .expect("monotonic clock is past the chunk start"),
+                    captured_at,
                     pcm: std::mem::replace(&mut pcm, Vec::with_capacity(CHUNK_SAMPLES)),
                 });
             }

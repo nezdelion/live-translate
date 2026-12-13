@@ -22,10 +22,14 @@ The system SHALL list the host's audio endpoints with a stable identifier, a hum
 - **THEN** the system returns an "audio server unavailable" error and does not crash
 
 ### Requirement: Device identifiers and descriptions
-A managed device id SHALL be 1-48 characters of ASCII letters, digits, `_`, `-` and `.`. A description SHALL be 1-64 printable characters without `"`, `'` or `\`; spaces and non-ASCII letters SHALL be kept exactly in the live device and after restart.
+A managed device id SHALL be 1-48 characters of ASCII letters, digits, `_`, `-` and `.`, and SHALL NOT end in `.monitor` (that name means a sink's monitor). A description SHALL be 1-64 printable characters without `"`, `'` or `\`; spaces and non-ASCII letters SHALL be kept exactly in the live device and after restart.
 
 #### Scenario: Invalid identifier
 - **WHEN** the identifier is empty or contains a space
+- **THEN** the request is rejected with a validation error and nothing is created
+
+#### Scenario: Identifier ending in .monitor
+- **WHEN** the identifier is `line.monitor`
 - **THEN** the request is rejected with a validation error and nothing is created
 
 #### Scenario: Description with spaces
@@ -54,7 +58,7 @@ Creating a device SHALL fail, creating nothing, when any endpoint name it would 
 - **THEN** creation fails with an error naming `call_play` and nothing is created
 
 ### Requirement: Safe device changes
-Creating a device SHALL either fully succeed (live endpoints, config entry and persistence file consistent) or leave everything as before. Removing a device that fails part-way SHALL leave it listed as "partially removed" until a retry completes the removal.
+Creating a device SHALL either fully succeed (live endpoints, config entry and persistence file consistent) or leave everything as before. Removing a device that fails part-way SHALL leave it listed as "partially removed" until a retry completes the removal. A run SHALL refuse an orphan (a managed endpoint not in the config) as its source or explicit output, naming it and the command that removes it. The system default output is not checked: the run's source is never an orphan, so an orphan sink there cannot feed the run back.
 
 #### Scenario: Partial removal
 - **WHEN** removing a microphone unloads its source but unloading its playback sink fails
@@ -64,12 +68,16 @@ Creating a device SHALL either fully succeed (live endpoints, config entry and p
 - **WHEN** the app starts and finds a managed endpoint on the server that is not in the config
 - **THEN** it is listed as an orphan and can be removed
 
+#### Scenario: Orphan in a run
+- **WHEN** a run uses source `vm` whose device is no longer in the config but whose endpoints are still on the server
+- **THEN** the run fails naming `vm` and `lt devices remove vm`, and nothing is captured or played
+
 #### Scenario: Second part fails
 - **WHEN** the microphone's playback sink is created but creating its source fails
 - **THEN** the playback sink is removed again, the config and persistence file are unchanged, and the error is reported
 
 ### Requirement: Remove managed devices
-The system SHALL remove a managed device (all its endpoints) on request. It SHALL refuse to remove devices it does not manage, devices referenced by any saved profile (listing those profiles), and devices the active run of this user uses, in any process.
+The system SHALL remove a managed device (all its endpoints) on request. It SHALL refuse to remove devices it does not manage, devices referenced by any saved profile (listing those profiles), and devices the active run of this user uses, in any process. Removing an id that is neither a managed device nor a leftover module created by this app SHALL fail naming the id, unless `--if-exists` is given (exit 0, nothing changes); other refusals stay errors.
 
 #### Scenario: Managed device removed
 - **WHEN** the user removes managed device `video_in`
@@ -82,6 +90,14 @@ The system SHALL remove a managed device (all its endpoints) on request. It SHAL
 #### Scenario: Foreign device protected
 - **WHEN** the user asks to remove a device not managed by this app
 - **THEN** the system refuses with an error and the device stays
+
+#### Scenario: Unknown device
+- **WHEN** the user removes `vidoe_in` (a typo) and no managed device or leftover module has that id
+- **THEN** the removal fails with exit 1 and an error naming `vidoe_in`, and nothing changes
+
+#### Scenario: Unknown device with --if-exists
+- **WHEN** the user runs `lt devices remove vidoe_in --if-exists` and no such device exists
+- **THEN** it exits 0 noting that there was nothing to remove, and nothing changes
 
 #### Scenario: Device in use by a run in another process
 - **GIVEN** `lt run video` is running in one terminal and uses `video_in`

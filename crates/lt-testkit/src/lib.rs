@@ -596,12 +596,27 @@ impl DeviceBackend for FakeDevices {
         Ok(())
     }
 
-    async fn remove(&self, id: &str) -> Result<(), PlatformError> {
+    async fn remove(&self, id: &str) -> Result<bool, PlatformError> {
         let mut live = lock(&self.live);
         if live.iter().any(|e| e.name == id && e.managed.is_none()) {
             return Err(PlatformError::NotManaged(id.into()));
         }
+        let before = live.len();
         live.retain(|e| e.managed.as_deref() != Some(id));
+        Ok(live.len() != before)
+    }
+
+    async fn check_persistence(&self) -> Result<(), PlatformError> {
+        if self.fail_persistence.load(Ordering::SeqCst) {
+            return Err(PlatformError::Failed("injected persistence failure".into()));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let dir = lock(&self.persistence_dir).clone();
+            if let Some(dir) = dir {
+                lt_platform::devices(&dir).check_persistence().await?;
+            }
+        }
         Ok(())
     }
 

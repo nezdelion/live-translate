@@ -37,7 +37,7 @@ fn secret_error(name: &str, env: Option<&str>, error: &SecretError) -> ApiError 
 }
 
 fn unknown_key(name: &str) -> ApiError {
-    failed(format!("unknown key `{name}`"))
+    ApiError::NotFound(format!("unknown key `{name}`"))
 }
 
 /// Hosts of the endpoints in `current` that `approved` does not cover, for messages.
@@ -277,6 +277,16 @@ pub(crate) fn remove(ctx: &Ctx, name: &str) -> Result<(Vec<String>, Config), Api
     let tx = ctx.store.begin()?;
     let before = tx.config()?;
     let key = before.keys.get(name).ok_or_else(|| unknown_key(name))?;
+    guard_other(&tx, name)?;
+    if tx
+        .run
+        .as_ref()
+        .is_some_and(|r| r.keys.iter().any(|k| k == name))
+    {
+        return Err(failed(format!(
+            "key `{name}` is used by the running translation"
+        )));
+    }
     let users: Vec<_> = before
         .profiles
         .iter()
@@ -287,16 +297,6 @@ pub(crate) fn remove(ctx: &Ctx, name: &str) -> Result<(Vec<String>, Config), Api
         return Err(failed(format!(
             "key `{name}` is used by profile {}",
             users.join(", ")
-        )));
-    }
-    guard_other(&tx, name)?;
-    if tx
-        .run
-        .as_ref()
-        .is_some_and(|r| r.keys.iter().any(|k| k == name))
-    {
-        return Err(failed(format!(
-            "key `{name}` is used by the running translation"
         )));
     }
     let mut keys = tx.keys()?;
