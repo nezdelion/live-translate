@@ -1,0 +1,205 @@
+// Data and callbacks shared between the Rust glue and the pages.
+
+export struct LineData {
+    text: string,
+    skipped: bool,
+}
+
+export struct DirectionData {
+    label: string,
+    state: string,
+    usage: string,
+}
+
+export struct TranscriptData {
+    label: string,
+    heard: [LineData],
+    said: [LineData],
+}
+
+export struct DeviceData {
+    id: string,
+    description: string,
+    kind: string,
+    state: string,
+    persist: bool,
+    has-persist: bool,
+    removable: bool,
+}
+
+export struct ProviderData {
+    id: string,
+    kind: string,
+    session: string,
+    rest: string,
+    overrides: string,
+    model: string,
+    prices: string,
+    available: string,
+    capabilities: string,
+}
+
+export struct KeyData {
+    name: string,
+    provider: string,
+    tier: string,
+    origin: string,
+    env: string,
+    session: string,
+    rest: string,
+    approved: bool,
+    can-approve: bool,
+    approve-reason: string,
+    result: string,
+    note: string,
+}
+
+export struct ApprovalData {
+    key: string,
+    provider: string,
+    session: string,
+    rest: string,
+}
+
+export struct DirectionForm {
+    label: string,
+    source-labels: [string],
+    source-index: int,
+    output-labels: [string],
+    output-index: int,
+    key-labels: [string],
+    key-index: int,
+    target: string,
+    language-labels: [string],
+    language-index: int,
+    fixed-languages: bool,
+    source-language: string,
+    voice-labels: [string],
+    voice-index: int,
+    voice-error: string,
+    speed: string,
+    echo: bool,
+    gate-db: string,
+    idle-close: string,
+    show-voice: bool,
+    show-echo: bool,
+    show-source-language: bool,
+    source-language-required: bool,
+    show-output: bool,
+    show-speed: bool,
+    notes: string,
+    err-group: string,
+    err-source: string,
+    err-output: string,
+    err-key: string,
+    err-target: string,
+    err-source-language: string,
+    err-voice: string,
+    err-speed: string,
+    err-echo: string,
+    err-gate-db: string,
+    err-idle-close: string,
+}
+
+export global Bridge {
+    // Shell: 0 Run, 1 Profiles, 2 Devices, 3 Providers, 4 Keys, 5 General, 6 About.
+    in-out property <int> page;
+    in property <string> notice;
+    callback page-changed(int);
+    callback retry(int);
+
+    // Run
+    in property <[string]> profile-names;
+    in-out property <int> run-pick: -1;
+    in property <bool> running;
+    in property <string> run-head;
+    in property <string> run-error;
+    in property <string> run-warning;
+    in property <[DirectionData]> run-directions;
+    in property <[TranscriptData]> transcripts;
+    in property <string> last-usage;
+    callback start(int);
+    callback stop();
+
+    // Profiles
+    in property <string> profiles-error;
+    in-out property <int> profile-selected: -1;
+    in property <bool> form-open;
+    in-out property <string> form-name;
+    in property <string> form-name-error;
+    in property <[DirectionForm]> form-directions;
+    in property <string> form-errors;
+    in property <string> form-message;
+    in property <bool> form-conflict;
+    in property <bool> form-can-reload;
+    callback profile-select(int);
+    callback profile-new();
+    callback profile-duplicate(int, string);
+    callback profile-delete(int);
+    callback profile-add-direction();
+    callback profile-remove-direction();
+    callback profile-text(int, string, string);
+    callback profile-pick(int, string, int);
+    callback profile-toggle(int, bool);
+    callback profile-save();
+    callback profile-reload();
+    callback profile-overwrite();
+
+    // Devices
+    in property <string> devices-error;
+    in property <bool> can-create-device;
+    in property <[DeviceData]> devices;
+    in property <string> device-message;
+    callback device-create(string, string, int, bool);
+    callback device-persist(string, bool);
+    callback device-remove(string);
+
+    // Providers
+    in property <string> providers-error;
+    in property <[ProviderData]> providers;
+    in-out property <int> provider-selected: -1;
+    in property <bool> provider-open;
+    in property <bool> provider-new;
+    in-out property <string> provider-id;
+    in property <[string]> kind-labels;
+    in property <int> kind-index;
+    in-out property <string> provider-endpoint;
+    in-out property <string> provider-rest;
+    in-out property <string> provider-model;
+    in-out property <string> provider-price-in;
+    in-out property <string> provider-price-out;
+    in property <string> provider-field-errors;
+    in property <string> provider-message;
+    in property <bool> provider-stale;
+    in property <[ApprovalData]> approvals;
+    callback provider-select(int);
+    callback provider-new-form();
+    callback provider-text(string, string);
+    callback provider-kind(int);
+    callback provider-save();
+    callback provider-delete();
+    callback provider-reload();
+    callback approve(int);
+
+    // Keys
+    in property <string> keys-error;
+    in property <[KeyData]> keys;
+    in property <[string]> key-providers;
+    in-out property <int> key-provider-index;
+    in property <bool> verifying;
+    in property <string> keys-message;
+    in-out property <string> key-value;
+    callback key-add(string, int, int, string, bool);
+    callback key-cancel();
+    callback key-env(string, string);
+    callback key-approve(string);
+    callback key-remove(string);
+    callback verify();
+
+    // General
+    in-out property <bool> auto-start;
+    in-out property <bool> launch-at-login;
+    in property <string> general-error;
+    callback set-auto-start(bool);
+    callback set-launch-at-login(bool);
+}

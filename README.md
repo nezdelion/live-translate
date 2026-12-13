@@ -126,19 +126,52 @@ The prototype in `prototype/` keeps working on its own; both can be installed si
 3. Keep `GEMINI_API_KEY` / `GEMINI_API_KEY_FREE` (the default keys read them) or store the
    values with `lt keys add`.
 
+## Tray app
+
+`live-translate` is the desktop frontend: a tray icon to start, switch and stop profiles, and a
+settings window with the same profiles, devices, providers and keys as `lt`. Both use the same
+config, and only one translation runs at a time per user, whichever started it.
+
+```sh
+cargo build -p lt-ui-slint --release
+install -Dm755 target/release/live-translate ~/.local/bin/live-translate
+~/.local/bin/live-translate --install-desktop
+```
+
+`--install-desktop` writes `live-translate.desktop` and the icons under
+`$XDG_DATA_HOME` (`~/.local/share`) and exits; the app then appears in the GNOME app grid.
+Run it again after moving the binary. "Launch at login" on the General page writes
+`~/.config/autostart/live-translate.desktop`.
+
+GNOME shows tray icons only with the [AppIndicator and KStatusNotifierItem
+Support](https://extensions.gnome.org/extension/615/appindicator-support/) extension
+(`gnome-shell-extension-appindicator` on Fedora), enabled before the app starts. KDE and most
+other desktops need nothing extra.
+
+- With a tray, closing the window hides it; translation keeps running until Stop or Quit in
+  the tray menu.
+- Without a tray (no extension, or it was turned off) the app is window-only: the window says
+  so, and closing it quits the app. If the tray goes away while the window is hidden, the
+  window is shown.
+- One instance per user: launching it again shows the running instance's window and exits.
+- Quit stops the translation and exits within 3 s; the final usage and cost of each run go to
+  `~/.local/state/live-translate/live-translate.log`. The window size and last page are kept in
+  `~/.local/state/live-translate/ui-state.toml`.
+
 ## Development setup
 
 Fedora:
 
 ```sh
-sudo dnf install rust cargo clippy rustfmt pipewire-devel clang-devel gcc-c++
+sudo dnf install rust cargo clippy rustfmt pipewire-devel clang-devel gcc-c++ fontconfig-devel
 cargo build --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
 `clang-devel` is needed by bindgen (PipeWire and Signalsmith Stretch bindings), a C++14
-compiler by Signalsmith Stretch.
+compiler by Signalsmith Stretch, `fontconfig-devel` by the Slint window of `lt-ui-slint`
+(it renders with OpenGL through Mesa, or in software without a GPU).
 
 ### End-to-end tests
 
@@ -184,6 +217,7 @@ The harness is the dev-only crate `lt-e2e` (see its crate docs); the tests are i
 | `lt-engine`    | Engine actor: runs directions, config store, run lease, command/event API |
 | `lt-bootstrap` | Composition root: builds concrete backends, registers provider kinds     |
 | `lt-cli`       | `lt` command-line frontend                                               |
+| `lt-ui-slint`  | `live-translate` tray app and settings window (Slint)                    |
 | `lt-testkit`   | Fake adapters for tests (dev-dependency only)                            |
 | `lt-e2e`       | End-to-end harness: sandbox, private audio server and keyring, fake provider, audio checks (dev-dependency only) |
 
@@ -192,7 +226,7 @@ The harness is the dev-only crate `lt-e2e` (see its crate docs); the tests are i
 - `lt-core` depends on no other crate of ours and on no I/O crates.
 - `lt-dsp`, `lt-gemini`, `lt-platform`, `lt-secrets` and `lt-engine` depend on `lt-core` only.
 - `lt-bootstrap` depends on all adapters and the engine.
-- Frontends (`lt-cli`, later the tray UI) depend on `lt-engine` and `lt-bootstrap` only.
+- Frontends (`lt-cli`, `lt-ui-slint`) depend on `lt-engine` and `lt-bootstrap` only.
 
 The rule is enforced by `crates/lt-bootstrap/tests/dependency_rule.rs`.
 `lt-e2e` may only be a dev-dependency. `unsafe` code is denied everywhere except

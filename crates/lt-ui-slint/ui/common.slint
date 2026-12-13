@@ -1,0 +1,38 @@
+import { Button, HorizontalBox } from "std-widgets.slint";
+import { Bridge } from "bridge.slint";
+
+export component ErrorText inherits Text {
+    color: #c62828;
+    vertical-stretch: 0;
+    wrap: word-wrap;
+    visible: self.text != "";
+}
+
+export component Note inherits Text {
+    color: #8a6d00;
+    vertical-stretch: 0;
+    wrap: word-wrap;
+    visible: self.text != "";
+}
+
+// A page's load failure with Retry, shown instead of its list.
+export component LoadError inherits HorizontalBox {
+    in property <string> error;
+    in property <int> page;
+    visible: error != "";
+    ErrorText {
+        text: error;
+        horizontal-stretch: 1;
+    }
+    Button {
+        text: "Retry";
+        clicked => {
+            Bridge.retry(page);
+        }
+    }
+}
+
+export component Title inherits Text {
+    font-size: 18px;
+    font-weight: 600;
+}

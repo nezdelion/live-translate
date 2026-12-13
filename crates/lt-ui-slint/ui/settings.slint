@@ -1,0 +1,400 @@
+import { AboutSlint, Button, CheckBox, ComboBox, GroupBox, HorizontalBox, LineEdit, ListView, ScrollView, Spinner, VerticalBox } from "std-widgets.slint";
+import { Bridge } from "bridge.slint";
+import { ErrorText, LoadError, Note, Title } from "common.slint";
+
+export component DevicesPage inherits VerticalBox {
+    Title {
+        text: "Devices";
+    }
+    LoadError {
+        error: Bridge.devices-error;
+        page: 2;
+    }
+    ListView {
+        for d in Bridge.devices: HorizontalBox {
+            Text {
+                text: d.id + "  " + d.kind + "  \"" + d.description + "\"  " + d.state;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            if d.has-persist: CheckBox {
+                text: "persist";
+                checked: d.persist;
+                toggled => {
+                    Bridge.device-persist(d.id, self.checked);
+                }
+            }
+            if d.removable: Button {
+                text: "Remove";
+                clicked => {
+                    Bridge.device-remove(d.id);
+                }
+            }
+        }
+    }
+    ErrorText {
+        text: Bridge.device-message;
+    }
+    GroupBox {
+        title: "Create";
+        vertical-stretch: 0;
+        HorizontalBox {
+            id := LineEdit {
+                placeholder-text: "id, for example video_in";
+            }
+            description := LineEdit {
+                placeholder-text: "description";
+            }
+            kind := ComboBox {
+                model: ["input sink", "virtual microphone"];
+            }
+            persist := CheckBox {
+                text: "persist";
+            }
+            Button {
+                text: "Create";
+                enabled: Bridge.can-create-device && id.text != "";
+                clicked => {
+                    Bridge.device-create(id.text, description.text, kind.current-index, persist.checked);
+                }
+            }
+        }
+    }
+}
+
+export component ProvidersPage inherits HorizontalBox {
+    VerticalBox {
+        horizontal-stretch: 2;
+        Title {
+            text: "Providers";
+        }
+        LoadError {
+            error: Bridge.providers-error;
+            page: 3;
+        }
+        ListView {
+            for p[i] in Bridge.providers: Rectangle {
+                height: 110px;
+                background: i == Bridge.provider-selected ? #dde7fb : transparent;
+                Text {
+                    x: 6px;
+                    width: parent.width - 12px;
+                    wrap: word-wrap;
+                    text: p.id + " (" + p.kind + ")  " + p.prices + "\n" + "session " + p.session + ", REST " + p.rest + p.overrides + "\n" + "model " + p.model + "  " + p.available + "\n" + p.capabilities;
+                }
+                TouchArea {
+                    clicked => {
+                        Bridge.provider-select(i);
+                    }
+                }
+            }
+        }
+        Button {
+            text: "Add provider";
+            clicked => {
+                Bridge.provider-new-form();
+            }
+        }
+    }
+    if Bridge.provider-open: VerticalBox {
+        max-width: 360px;
+        LineEdit {
+            text <=> Bridge.provider-id;
+            placeholder-text: "id";
+            edited(text) => {
+                Bridge.provider-text("id", text);
+            }
+        }
+        ComboBox {
+            model: Bridge.kind-labels;
+            current-index: Bridge.kind-index;
+            selected => {
+                Bridge.provider-kind(self.current-index);
+            }
+        }
+        LineEdit {
+            text <=> Bridge.provider-endpoint;
+            placeholder-text: "session endpoint (default)";
+            edited(text) => {
+                Bridge.provider-text("endpoint", text);
+            }
+        }
+        LineEdit {
+            text <=> Bridge.provider-rest;
+            placeholder-text: "REST endpoint (default)";
+            edited(text) => {
+                Bridge.provider-text("rest_endpoint", text);
+            }
+        }
+        LineEdit {
+            text <=> Bridge.provider-model;
+            placeholder-text: "model (default)";
+            edited(text) => {
+                Bridge.provider-text("model", text);
+            }
+        }
+        LineEdit {
+            text <=> Bridge.provider-price-in;
+            placeholder-text: "USD per minute in";
+            edited(text) => {
+                Bridge.provider-text("price_in", text);
+            }
+        }
+        LineEdit {
+            text <=> Bridge.provider-price-out;
+            placeholder-text: "USD per minute out";
+            edited(text) => {
+                Bridge.provider-text("price_out", text);
+            }
+        }
+        ErrorText {
+            text: Bridge.provider-field-errors;
+        }
+        Note {
+            text: Bridge.provider-message;
+        }
+        HorizontalBox {
+            padding: 0;
+            Button {
+                text: "Save";
+                primary: true;
+                clicked => {
+                    Bridge.provider-save();
+                }
+            }
+            if !Bridge.provider-new: Button {
+                text: "Delete";
+                clicked => {
+                    Bridge.provider-delete();
+                }
+            }
+            if Bridge.provider-stale: Button {
+                text: "Reload";
+                clicked => {
+                    Bridge.provider-reload();
+                }
+            }
+        }
+        for a[i] in Bridge.approvals: GroupBox {
+            title: "Approve key " + a.key;
+            VerticalBox {
+                Text {
+                    text: "Provider " + a.provider + "\nsession " + a.session + "\nREST " + a.rest;
+                    wrap: word-wrap;
+                }
+                Button {
+                    text: "Approve";
+                    clicked => {
+                        Bridge.approve(i);
+                    }
+                }
+            }
+        }
+    }
+}
+
+component SecretInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder-text;
+    horizontal-stretch: 1;
+    min-height: 32px;
+    border-width: 1px;
+    border-color: input.has-focus ? #3584e4 : #b0b0b0;
+    border-radius: 4px;
+    background: #ffffff;
+    clip: true;
+
+    TouchArea {
+        clicked => {
+            input.focus();
+        }
+    }
+
+    if root.text == "": Text {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        text: root.placeholder-text;
+        color: #888888;
+        vertical-alignment: center;
+    }
+
+    input := TextInput {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        input-type: password;
+        single-line: true;
+        vertical-alignment: center;
+        text <=> root.text;
+    }
+}
+
+export component KeysPage inherits VerticalBox {
+    Title {
+        text: "Keys";
+    }
+    LoadError {
+        error: Bridge.keys-error;
+        page: 4;
+    }
+    ListView {
+        for k in Bridge.keys: VerticalBox {
+            HorizontalBox {
+                padding: 0;
+                Text {
+                    text: k.name + "  " + k.provider + "  " + k.tier + "  " + k.origin + "  " + (k.approved ? "approved" : "not approved");
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+                if !k.approved: Button {
+                    text: "Approve";
+                    enabled: k.can-approve;
+                    clicked => {
+                        Bridge.key-approve(k.name);
+                    }
+                }
+                Button {
+                    text: "Remove";
+                    clicked => {
+                        Bridge.key-remove(k.name);
+                    }
+                }
+            }
+            if k.can-approve: Text {
+                text: "session " + k.session + ", REST " + k.rest;
+                wrap: word-wrap;
+            }
+            HorizontalBox {
+                padding: 0;
+                Text {
+                    text: k.result + (k.approve-reason != "" ? "  (" + k.approve-reason + ")" : "");
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                row-env := LineEdit {
+                    text: k.env;
+                    placeholder-text: "env variable";
+                    width: 180px;
+                }
+                Button {
+                    text: row-env.text == "" ? "Clear env" : "Set env";
+                    clicked => {
+                        Bridge.key-env(k.name, row-env.text);
+                    }
+                }
+            }
+            Note {
+                text: k.note;
+            }
+        }
+    }
+    HorizontalBox {
+        vertical-stretch: 0;
+        alignment: start;
+        Button {
+            text: "Verify";
+            enabled: !Bridge.verifying;
+            clicked => {
+                Bridge.verify();
+            }
+        }
+        if Bridge.verifying: Spinner {
+            indeterminate: true;
+        }
+    }
+    Note {
+        text: Bridge.keys-message;
+    }
+    GroupBox {
+        title: "Add or replace a key";
+        vertical-stretch: 0;
+        VerticalBox {
+        HorizontalBox {
+            padding: 0;
+            name := LineEdit {
+                placeholder-text: "name";
+            }
+            provider := ComboBox {
+                model: Bridge.key-providers;
+                current-index <=> Bridge.key-provider-index;
+            }
+            tier := ComboBox {
+                model: ["paid", "free"];
+            }
+        }
+        HorizontalBox {
+            padding: 0;
+            SecretInput {
+                text <=> Bridge.key-value;
+                placeholder-text: "value";
+            }
+            env := LineEdit {
+                placeholder-text: "env variable (optional)";
+            }
+        }
+        HorizontalBox {
+            padding: 0;
+            alignment: end;
+            Button {
+                text: "Add";
+                enabled: name.text != "";
+                clicked => {
+                    Bridge.key-add(name.text, provider.current-index, tier.current-index, env.text, false);
+                }
+            }
+            Button {
+                text: "Replace value";
+                enabled: name.text != "";
+                clicked => {
+                    Bridge.key-add(name.text, provider.current-index, tier.current-index, env.text, true);
+                }
+            }
+            Button {
+                text: "Cancel";
+                clicked => {
+                    Bridge.key-cancel();
+                }
+            }
+        }
+        }
+    }
+}
+
+export component GeneralPage inherits VerticalBox {
+    alignment: start;
+    Title {
+        text: "General";
+    }
+    CheckBox {
+        text: "Start the last profile when the app starts";
+        checked <=> Bridge.auto-start;
+        toggled => {
+            Bridge.set-auto-start(self.checked);
+        }
+    }
+    CheckBox {
+        text: "Launch at login";
+        checked <=> Bridge.launch-at-login;
+        toggled => {
+            Bridge.set-launch-at-login(self.checked);
+        }
+    }
+    ErrorText {
+        text: Bridge.general-error;
+    }
+}
+
+export component AboutPage inherits VerticalBox {
+    alignment: start;
+    Title {
+        text: "About";
+    }
+    Text {
+        text: "live-translate: real-time speech translation from the tray.\nMIT license.";
+        wrap: word-wrap;
+    }
+    AboutSlint { }
+}

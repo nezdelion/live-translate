@@ -1,0 +1,80 @@
+import { Button, ComboBox, GroupBox, HorizontalBox, ListView, VerticalBox } from "std-widgets.slint";
+import { Bridge, LineData } from "bridge.slint";
+import { ErrorText, Note, Title } from "common.slint";
+
+component Lines inherits GroupBox {
+    in property <[LineData]> lines;
+    ListView {
+        min-height: 120px;
+        for line in lines: Text {
+            text: line.skipped ? "- some lines were skipped -" : line.text;
+            wrap: word-wrap;
+            color: line.skipped ? #888888 : #000000;
+        }
+    }
+}
+
+export component RunPage inherits VerticalBox {
+    alignment: start;
+    Title {
+        text: "Run";
+    }
+    HorizontalBox {
+        padding: 0;
+        vertical-stretch: 0;
+        ComboBox {
+            model: Bridge.profile-names;
+            current-index <=> Bridge.run-pick;
+            horizontal-stretch: 1;
+        }
+        Button {
+            text: "Start";
+            enabled: Bridge.run-pick >= 0;
+            clicked => {
+                Bridge.start(Bridge.run-pick);
+            }
+        }
+        Button {
+            text: "Stop";
+            enabled: Bridge.running;
+            clicked => {
+                Bridge.stop();
+            }
+        }
+    }
+    Text {
+        text: Bridge.run-head;
+        font-weight: 600;
+    }
+    ErrorText {
+        text: Bridge.run-error;
+    }
+    Note {
+        text: Bridge.run-warning;
+    }
+    for d in Bridge.run-directions: HorizontalBox {
+        padding: 0;
+        Text {
+            text: d.label + ": " + d.state;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: d.usage;
+        }
+    }
+    for t in Bridge.transcripts: HorizontalBox {
+        padding: 0;
+        Lines {
+            title: t.label + " heard";
+            lines: t.heard;
+        }
+        Lines {
+            title: t.label + " said";
+            lines: t.said;
+        }
+    }
+    Text {
+        text: Bridge.last-usage;
+        wrap: word-wrap;
+    }
+}

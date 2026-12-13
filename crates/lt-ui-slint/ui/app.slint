@@ -1,0 +1,47 @@
+import { Button, VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { Bridge, LineData, DirectionData, TranscriptData, DeviceData, ProviderData, KeyData, ApprovalData, DirectionForm } from "bridge.slint";
+import { Note } from "common.slint";
+import { RunPage } from "run.slint";
+import { ProfilesPage } from "profiles.slint";
+import { AboutPage, DevicesPage, GeneralPage, KeysPage, ProvidersPage } from "settings.slint";
+
+export { Bridge, LineData, DirectionData, TranscriptData, DeviceData, ProviderData, KeyData, ApprovalData, DirectionForm }
+
+export component AppWindow inherits Window {
+    title: "Live Translate";
+    min-width: 640px;
+    min-height: 480px;
+    preferred-width: 900px;
+    preferred-height: 640px;
+    VerticalBox {
+        Note {
+            text: Bridge.notice;
+            vertical-stretch: 0;
+        }
+        HorizontalBox {
+            padding: 0;
+            vertical-stretch: 1;
+            VerticalBox {
+                padding: 0;
+                alignment: start;
+                width: 130px;
+                for name[i] in ["Run", "Profiles", "Devices", "Providers", "Keys", "General", "About"]: Button {
+                    text: name;
+                    checkable: true;
+                    checked: Bridge.page == i;
+                    clicked => {
+                        Bridge.page = i;
+                        Bridge.page-changed(i);
+                    }
+                }
+            }
+            if Bridge.page == 0: RunPage { }
+            if Bridge.page == 1: ProfilesPage { }
+            if Bridge.page == 2: DevicesPage { }
+            if Bridge.page == 3: ProvidersPage { }
+            if Bridge.page == 4: KeysPage { }
+            if Bridge.page == 5: GeneralPage { }
+            if Bridge.page == 6: AboutPage { }
+        }
+    }
+}

@@ -1,0 +1,285 @@
+import { Button, CheckBox, ComboBox, GroupBox, HorizontalBox, LineEdit, ListView, ScrollView, VerticalBox } from "std-widgets.slint";
+import { Bridge, DirectionForm } from "bridge.slint";
+import { ErrorText, LoadError, Note, Title } from "common.slint";
+
+component Field inherits HorizontalBox {
+    in property <string> label;
+    padding: 0;
+    Text {
+        text: label;
+        min-width: 140px;
+        vertical-alignment: center;
+    }
+    @children
+}
+
+component DirectionEditor inherits GroupBox {
+    in property <DirectionForm> d;
+    in property <int> index;
+    title: "Direction " + d.label;
+    VerticalBox {
+        ErrorText {
+            text: d.err-group;
+        }
+        Note {
+            text: d.notes;
+        }
+        Field {
+            label: "Source";
+            ComboBox {
+                model: d.source-labels;
+                current-index: d.source-index;
+                selected => {
+                    Bridge.profile-pick(index, "source", self.current-index);
+                }
+            }
+        }
+        ErrorText {
+            text: d.err-source;
+        }
+        Field {
+            label: "Key";
+            ComboBox {
+                model: d.key-labels;
+                current-index: d.key-index;
+                selected => {
+                    Bridge.profile-pick(index, "key", self.current-index);
+                }
+            }
+        }
+        ErrorText {
+            text: d.err-key;
+        }
+        Field {
+            label: "Target language";
+            if d.fixed-languages: ComboBox {
+                model: d.language-labels;
+                current-index: d.language-index;
+                selected => {
+                    Bridge.profile-pick(index, "target", self.current-index);
+                }
+            }
+            if !d.fixed-languages: LineEdit {
+                text: d.target;
+                placeholder-text: "for example ru";
+                edited(text) => {
+                    Bridge.profile-text(index, "target", text);
+                }
+                accepted => {
+                    Bridge.profile-pick(index, "target_voices", 0);
+                }
+            }
+        }
+        ErrorText {
+            text: d.err-target;
+        }
+        if d.show-source-language: Field {
+            label: d.source-language-required ? "Source language *" : "Source language";
+            LineEdit {
+                text: d.source-language;
+                edited(text) => {
+                    Bridge.profile-text(index, "source_language", text);
+                }
+            }
+        }
+        ErrorText {
+            text: d.err-source-language;
+        }
+        if d.show-output: Field {
+            label: "Output";
+            ComboBox {
+                model: d.output-labels;
+                current-index: d.output-index;
+                selected => {
+                    Bridge.profile-pick(index, "output", self.current-index);
+                }
+            }
+        }
+        ErrorText {
+            text: d.err-output;
+        }
+        if d.show-voice: Field {
+            label: "Voice";
+            ComboBox {
+                model: d.voice-labels;
+                current-index: d.voice-index;
+                selected => {
+                    Bridge.profile-pick(index, "voice", self.current-index);
+                }
+            }
+        }
+        Note {
+            text: d.voice-error;
+        }
+        ErrorText {
+            text: d.err-voice;
+        }
+        if d.show-speed: Field {
+            label: "Speed (0.5-3.0)";
+            LineEdit {
+                text: d.speed;
+                edited(text) => {
+                    Bridge.profile-text(index, "speed", text);
+                }
+            }
+        }
+        ErrorText {
+            text: d.err-speed;
+        }
+        if d.show-echo: CheckBox {
+            text: "Echo speech already in the target language";
+            checked: d.echo;
+            toggled => {
+                Bridge.profile-toggle(index, self.checked);
+            }
+        }
+        ErrorText {
+            text: d.err-echo;
+        }
+        Field {
+            label: "Gate (dBFS)";
+            LineEdit {
+                text: d.gate-db;
+                edited(text) => {
+                    Bridge.profile-text(index, "gate_db", text);
+                }
+            }
+        }
+        ErrorText {
+            text: d.err-gate-db;
+        }
+        Field {
+            label: "Idle close (s)";
+            LineEdit {
+                text: d.idle-close;
+                edited(text) => {
+                    Bridge.profile-text(index, "idle_close", text);
+                }
+            }
+        }
+        ErrorText {
+            text: d.err-idle-close;
+        }
+    }
+}
+
+export component ProfilesPage inherits HorizontalBox {
+    VerticalBox {
+        max-width: 220px;
+        Title {
+            text: "Profiles";
+        }
+        LoadError {
+            error: Bridge.profiles-error;
+            page: 1;
+        }
+        ListView {
+            for name[i] in Bridge.profile-names: Rectangle {
+                height: 28px;
+                background: i == Bridge.profile-selected ? #dde7fb : transparent;
+                Text {
+                    x: 6px;
+                    text: name;
+                    vertical-alignment: center;
+                }
+                TouchArea {
+                    clicked => {
+                        Bridge.profile-select(i);
+                    }
+                }
+            }
+        }
+        Button {
+            text: "New";
+            enabled: Bridge.profiles-error == "";
+            clicked => {
+                Bridge.profile-new();
+            }
+        }
+        copy-name := LineEdit {
+            placeholder-text: "name of the copy";
+        }
+        Button {
+            text: "Duplicate";
+            enabled: Bridge.profile-selected >= 0 && copy-name.text != "";
+            clicked => {
+                Bridge.profile-duplicate(Bridge.profile-selected, copy-name.text);
+            }
+        }
+        Button {
+            text: "Delete";
+            enabled: Bridge.profile-selected >= 0;
+            clicked => {
+                Bridge.profile-delete(Bridge.profile-selected);
+            }
+        }
+    }
+    if !Bridge.form-open: Rectangle {
+        horizontal-stretch: 1;
+    }
+    if Bridge.form-open: ScrollView {
+        VerticalBox {
+            Field {
+                label: "Name";
+                LineEdit {
+                    text <=> Bridge.form-name;
+                    edited(text) => {
+                        Bridge.profile-text(-1, "name", text);
+                    }
+                }
+            }
+            ErrorText {
+                text: Bridge.form-name-error;
+            }
+            for d[i] in Bridge.form-directions: DirectionEditor {
+                d: d;
+                index: i;
+            }
+            HorizontalBox {
+                padding: 0;
+                Button {
+                    text: "Add direction B";
+                    visible: Bridge.form-directions.length == 1;
+                    clicked => {
+                        Bridge.profile-add-direction();
+                    }
+                }
+                Button {
+                    text: "Remove direction B";
+                    visible: Bridge.form-directions.length == 2;
+                    clicked => {
+                        Bridge.profile-remove-direction();
+                    }
+                }
+            }
+            ErrorText {
+                text: Bridge.form-errors;
+            }
+            Note {
+                text: Bridge.form-message;
+            }
+            HorizontalBox {
+                padding: 0;
+                Button {
+                    text: "Save";
+                    primary: true;
+                    clicked => {
+                        Bridge.profile-save();
+                    }
+                }
+                if Bridge.form-can-reload: Button {
+                    text: "Reload";
+                    clicked => {
+                        Bridge.profile-reload();
+                    }
+                }
+                if Bridge.form-conflict: Button {
+                    text: "Overwrite";
+                    clicked => {
+                        Bridge.profile-overwrite();
+                    }
+                }
+            }
+        }
+    }
+}
