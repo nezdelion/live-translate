@@ -103,7 +103,7 @@ fn stored_value_is_used_and_replace_changes_only_the_value() {
     sb.lt(&["keys", "approve", "work"]).run().expect_code(0);
     let before = list_line(&sb, "work");
     assert!(
-        before.contains("free") && before.contains("env W") && !before.contains("NOT APPROVED"),
+        before.contains("free") && before.contains("env_var W") && !before.contains("NOT APPROVED"),
         "{}",
         sb.mask(&before)
     );
@@ -400,7 +400,7 @@ fn check_reports_a_network_error_for_unreachable_endpoints() {
 /// Sinks `e2e_in` and `e2e_out` for ad-hoc runs of keys `a` and `b` of the approval tests.
 pub(crate) fn adhoc_audio(sb: &Sandbox) -> AudioServer {
     let audio = AudioServer::start(sb);
-    sb.lt(&["devices", "add-sink", "e2e_in"])
+    sb.lt(&["devices", "add-speaker", "e2e_in"])
         .run()
         .expect_code(0);
     audio.load_null_sink("e2e_out");

@@ -56,7 +56,7 @@ async fn loopback_endpoints_bypass_proxy() {
 
     let gemini = GeminiLiveKind::new(Connector::new().unwrap());
     let mut provider = Config::default().providers["gemini"].clone();
-    provider.endpoint = Some(format!("ws://localhost:{ws_port}/ws"));
+    provider.session_endpoint = Some(format!("ws://localhost:{ws_port}/ws"));
     provider.rest_endpoint = Some(format!("http://localhost:{http_port}"));
     let key = Credential::new("AIzaTestKey");
     gemini.verify(&provider, &key).await.unwrap();

@@ -116,7 +116,7 @@ fn video_run_translates_a_tone_into_the_output() {
 #[ignore = "end-to-end: run with scripts/e2e"]
 fn default_idle_close_is_90_seconds() {
     let mut sb = sandbox();
-    let profile = VIDEO_PROFILE.replace("idle_close = 10\n", "");
+    let profile = VIDEO_PROFILE.replace("close_after_silence_s = 10\n", "");
     let (audio, fake) = video_with(&mut sb, Script::default(), &profile);
     let mut lt = sb.lt(&["run", "video"]).spawn();
     lt.wait_for_line("waiting for sound", 10 * SECOND);
@@ -168,7 +168,7 @@ fn base_speed_scales_the_length_and_keeps_the_pitch() {
             secs: 0.9,
             marker: None,
         });
-        let profile = format!("{VIDEO_PROFILE}speed = {speed}\n");
+        let profile = format!("{VIDEO_PROFILE}playback_speed = {speed}\n");
         let (audio, fake) = video_with(&mut sb, script, &profile);
         let mut output = audio.record("e2e_out");
         output.wait_linked(5 * SECOND);

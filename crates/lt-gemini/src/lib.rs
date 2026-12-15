@@ -90,7 +90,7 @@ impl ProviderKind for GeminiLiveKind {
     }
 
     fn endpoints(&self, provider: &Provider) -> Endpoints {
-        let rest = match (&provider.rest_endpoint, &provider.endpoint) {
+        let rest = match (&provider.rest_endpoint, &provider.session_endpoint) {
             (Some(rest), _) => Some(rest.clone()),
             (None, None) => Some(DEFAULT_REST.to_owned()),
             // Never send the key of a custom endpoint to Google's default REST base.
@@ -98,7 +98,7 @@ impl ProviderKind for GeminiLiveKind {
         };
         Endpoints {
             session: provider
-                .endpoint
+                .session_endpoint
                 .clone()
                 .unwrap_or_else(|| DEFAULT_ENDPOINT.to_owned()),
             rest,

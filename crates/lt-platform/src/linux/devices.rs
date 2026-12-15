@@ -236,7 +236,7 @@ fn null_sink(name: &str, description: &str, managed: &str) -> Module {
 /// Modules of a device, in load order.
 fn modules(device: &Device) -> Vec<Module> {
     match device.kind {
-        DeviceKind::Sink => vec![null_sink(&device.id, &device.description, &device.id)],
+        DeviceKind::Speaker => vec![null_sink(&device.id, &device.description, &device.id)],
         DeviceKind::Mic => {
             let play = mic_play_sink(&device.id);
             vec![
@@ -417,8 +417,8 @@ mod tests {
     #[test]
     fn persistence_file_lists_persistent_devices_only() {
         let devices = [
-            device("video_in", DeviceKind::Sink, "Office Видео In", true),
-            device("tmp_in", DeviceKind::Sink, "Tmp", false),
+            device("video_in", DeviceKind::Speaker, "Office Видео In", true),
+            device("tmp_in", DeviceKind::Speaker, "Tmp", false),
             device("translated", DeviceKind::Mic, "Translated Mic", true),
         ];
         assert_eq!(
@@ -442,7 +442,7 @@ pulse.cmd = [
         std::fs::write(dir.join("live-translate.conf"), "prototype").unwrap();
 
         let backend = PactlDevices::new(path.clone());
-        let video = device("video_in", DeviceKind::Sink, "Video", true);
+        let video = device("video_in", DeviceKind::Speaker, "Video", true);
         backend.write_persistence(&[video]).await.unwrap();
         assert!(
             std::fs::read_to_string(&path)
@@ -471,7 +471,7 @@ pulse.cmd = [
 
         let backend = PactlDevices::new(path.clone());
         let _result = backend
-            .write_persistence(&[device("video_in", DeviceKind::Sink, "Video", true)])
+            .write_persistence(&[device("video_in", DeviceKind::Speaker, "Video", true)])
             .await;
         assert_eq!(
             std::fs::read_to_string(path).unwrap(),
@@ -590,7 +590,12 @@ pulse.cmd = [
             "{list:?}"
         );
 
-        let sink = device("lt_test_a_sink", DeviceKind::Sink, "Office Видео In", false);
+        let sink = device(
+            "lt_test_a_sink",
+            DeviceKind::Speaker,
+            "Office Видео In",
+            false,
+        );
         let mic = device("lt_test_a_mic", DeviceKind::Mic, "Test Mic", false);
         backend.create(&sink).await.unwrap();
         backend.create(&mic).await.unwrap();

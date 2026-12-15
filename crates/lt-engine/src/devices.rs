@@ -156,7 +156,7 @@ pub(crate) fn persist(ctx: &Ctx, id: &str, persist: bool) -> Result<(), ApiError
 
 /// Whether `direction` captures or plays through any endpoint of a device.
 fn uses(direction: &Direction, names: &[String]) -> bool {
-    names.contains(&direction.source)
+    names.contains(&direction.input)
         || direction
             .output
             .as_deref()
@@ -240,7 +240,7 @@ pub(crate) fn remove(ctx: &Ctx, id: &str) -> Result<(), ApiError> {
 pub(crate) fn endpoints(config: &Config, directions: &[Direction]) -> Vec<String> {
     let mut names = Vec::new();
     for d in directions {
-        names.push(d.source.clone());
+        names.push(d.input.clone());
         if let Some(output) = &d.output {
             names.push(config.played_sink(output));
         }

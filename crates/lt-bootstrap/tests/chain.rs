@@ -88,7 +88,7 @@ async fn tone_passes_capture_paced_output_and_virtual_mic() {
         persist: false,
     };
     devices
-        .create(&device(SINK, DeviceKind::Sink))
+        .create(&device(SINK, DeviceKind::Speaker))
         .await
         .unwrap();
     devices.create(&device(MIC, DeviceKind::Mic)).await.unwrap();

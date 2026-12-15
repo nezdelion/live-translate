@@ -183,7 +183,7 @@ fn http_response(status: &str, headers: &str, body: &str) -> String {
 
 fn provider(endpoint: Option<&str>, rest: Option<&str>) -> Provider {
     Provider {
-        endpoint: endpoint.map(Into::into),
+        session_endpoint: endpoint.map(Into::into),
         rest_endpoint: rest.map(Into::into),
         ..Config::default().providers["gemini"].clone()
     }

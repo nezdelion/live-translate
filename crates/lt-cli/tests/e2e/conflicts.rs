@@ -57,7 +57,7 @@ fn draft(
 fn nothing(_: &Sandbox, _: &AudioServer) {}
 
 fn add_sink(sb: &Sandbox, id: &str) {
-    sb.lt(&["devices", "add-sink", id]).run().expect_code(0);
+    sb.lt(&["devices", "add-speaker", id]).run().expect_code(0);
 }
 
 /// Editor body that appends a profile `p` with the given direction tables to the draft.
@@ -73,14 +73,14 @@ fn profile(directions: &[String]) -> String {
 fn direction(source: &str, output: Option<&str>, extra: &str) -> String {
     let output = output.map_or_else(String::new, |o| format!("output = \"{o}\"\n"));
     format!(
-        "[[profiles.directions]]\nsource = \"{source}\"\ntarget = \"ru\"\nkey = \"paid\"\n{output}{extra}\n"
+        "[[profiles.directions]]\ninput = \"{source}\"\ntarget_language = \"ru\"\nkey = \"paid\"\n{output}{extra}\n"
     )
 }
 
 /// A direction from `source` to language `target` with `key`.
 fn direction_to(source: &str, target: &str, key: &str) -> String {
     format!(
-        "[[profiles.directions]]\nsource = \"{source}\"\ntarget = \"{target}\"\nkey = \"{key}\"\n"
+        "[[profiles.directions]]\ninput = \"{source}\"\ntarget_language = \"{target}\"\nkey = \"{key}\"\n"
     )
 }
 
@@ -136,7 +136,7 @@ fn device_conflicts_are_rejected() {
             |_, audio| {
                 audio.load_null_sink("e2e_in");
             },
-            &["devices", "add-sink", "e2e_in"],
+            &["devices", "add-speaker", "e2e_in"],
             "`e2e_in`",
         ),
         command(
@@ -164,7 +164,7 @@ fn device_conflicts_are_rejected() {
         cases.push(command(
             "invalid id",
             nothing,
-            &["devices", "add-sink", id],
+            &["devices", "add-speaker", id],
             "id must be 1-48",
         ));
     }
@@ -180,7 +180,7 @@ fn device_conflicts_are_rejected() {
             nothing,
             &[
                 "devices",
-                "add-sink",
+                "add-speaker",
                 "e2e_in",
                 "--description",
                 description,
@@ -258,7 +258,7 @@ fn profile_conflicts_are_rejected() {
         draft(
             "a draft that adds a device",
             nothing,
-            "cat >> \"$1\" <<'EOF'\n[[devices]]\nid = \"new\"\nkind = \"sink\"\ndescription = \"new\"\npersist = false\nEOF"
+            "cat >> \"$1\" <<'EOF'\n[[devices]]\nid = \"new\"\nkind = \"speaker\"\ndescription = \"new\"\npersist = false\nEOF"
                 .to_owned(),
             "devices cannot change through a draft",
         ),
@@ -277,26 +277,41 @@ fn profile_conflicts_are_rejected() {
 fn invalid_numbers_and_endpoints_are_rejected() {
     // (setting in the direction, text of the error)
     let numbers = [
-        ("speed = 9.0", "`speed` must be a number from 0.5 to 3"),
-        ("speed = 0.1", "`speed` must be a number from 0.5 to 3"),
-        ("speed = nan", "`speed` must be a number from 0.5 to 3"),
-        ("gate_db = 5.0", "`gate_db` must be a number from -90 to 0"),
         (
-            "gate_db = -100.0",
-            "`gate_db` must be a number from -90 to 0",
-        ),
-        ("gate_db = nan", "`gate_db` must be a number from -90 to 0"),
-        (
-            "idle_close = 5.0",
-            "`idle_close` must be a number from 10 to 110",
+            "playback_speed = 9.0",
+            "`playback_speed` must be a number from 0.5 to 3",
         ),
         (
-            "idle_close = 200.0",
-            "`idle_close` must be a number from 10 to 110",
+            "playback_speed = 0.1",
+            "`playback_speed` must be a number from 0.5 to 3",
         ),
         (
-            "idle_close = nan",
-            "`idle_close` must be a number from 10 to 110",
+            "playback_speed = nan",
+            "`playback_speed` must be a number from 0.5 to 3",
+        ),
+        (
+            "silence_threshold_db = 5.0",
+            "`silence_threshold_db` must be a number from -90 to 0",
+        ),
+        (
+            "silence_threshold_db = -100.0",
+            "`silence_threshold_db` must be a number from -90 to 0",
+        ),
+        (
+            "silence_threshold_db = nan",
+            "`silence_threshold_db` must be a number from -90 to 0",
+        ),
+        (
+            "close_after_silence_s = 5.0",
+            "`close_after_silence_s` must be a number from 10 to 110",
+        ),
+        (
+            "close_after_silence_s = 200.0",
+            "`close_after_silence_s` must be a number from 10 to 110",
+        ),
+        (
+            "close_after_silence_s = nan",
+            "`close_after_silence_s` must be a number from 10 to 110",
         ),
     ];
     let mut cases: Vec<Case> = numbers
@@ -304,16 +319,16 @@ fn invalid_numbers_and_endpoints_are_rejected() {
         .map(|(setting, error)| draft(setting, nothing, one_direction(setting), error))
         .collect();
     for (setting, field) in [
-        ("price_in = -1.0", "price_in"),
-        ("price_out = nan", "price_out"),
+        ("price_input_per_min = -1.0", "price_input_per_min"),
+        ("price_output_per_min = nan", "price_output_per_min"),
     ] {
         cases.push(draft(
             setting,
             nothing,
             format!("sed -i 's|^{field} = .*|{setting}|' \"$1\""),
             match field {
-                "price_in" => "`price_in` must be a number >= 0",
-                _ => "`price_out` must be a number >= 0",
+                "price_input_per_min" => "`price_input_per_min` must be a number >= 0",
+                _ => "`price_output_per_min` must be a number >= 0",
             },
         ));
     }
@@ -322,8 +337,8 @@ fn invalid_numbers_and_endpoints_are_rejected() {
             endpoint,
             nothing,
             format!(
-                "sed -i -e '/^\\[providers.gemini\\]$/,/^\\[/{{/^endpoint = /d}}' \
-                 -e 's|^\\[providers.gemini\\]$|&\\nendpoint = \"{endpoint}\"|' \"$1\""
+                "sed -i -e '/^\\[providers.gemini\\]$/,/^\\[/{{/^session_endpoint = /d}}' \
+                 -e 's|^\\[providers.gemini\\]$|&\\nsession_endpoint = \"{endpoint}\"|' \"$1\""
             ),
             "`ws://` is allowed only for localhost",
         ));

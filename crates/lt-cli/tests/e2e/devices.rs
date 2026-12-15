@@ -119,7 +119,7 @@ fn a_microphone_whose_second_half_fails_leaves_nothing_behind() {
     let sb = sandbox();
     let audio = AudioServer::start(&sb);
     // A known persistence file and config to compare with.
-    sb.lt(&["devices", "add-sink", "keep", "--persist"])
+    sb.lt(&["devices", "add-speaker", "keep", "--persist"])
         .run()
         .expect_code(0);
     let before = sb.snapshot(&audio);
@@ -219,14 +219,14 @@ fn a_partly_failed_removal_is_completed_by_a_repeat() {
 fn a_foreign_persistence_file_stops_operations_that_write_it() {
     // (command, command that creates device x before the foreign file appears)
     let rows: [(&[&str], Option<&[&str]>); 3] = [
-        (&["devices", "add-sink", "y", "--persist"], None),
+        (&["devices", "add-speaker", "y", "--persist"], None),
         (
             &["devices", "persist", "x", "on"],
-            Some(&["devices", "add-sink", "x"]),
+            Some(&["devices", "add-speaker", "x"]),
         ),
         (
             &["devices", "remove", "x"],
-            Some(&["devices", "add-sink", "x", "--persist"]),
+            Some(&["devices", "add-speaker", "x", "--persist"]),
         ),
     ];
     for (command, setup) in rows {
@@ -286,7 +286,7 @@ impl Drop for ReadOnly {
 fn removing_a_persistent_device_with_an_unwritable_persistence_dir_unloads_nothing() {
     let sb = sandbox();
     let audio = AudioServer::start(&sb);
-    sb.lt(&["devices", "add-sink", "x", "--persist"])
+    sb.lt(&["devices", "add-speaker", "x", "--persist"])
         .run()
         .expect_code(0);
     let before = sb.snapshot(&audio);

@@ -103,10 +103,10 @@ pub(crate) fn resolve(
         .and_then(|b| b.secret_id.as_deref());
     let resolved = ctx
         .secrets
-        .get(secret_id, key.env.as_deref())
-        .map_err(|e| secret_error(name, key.env.as_deref(), &e))?
+        .get(secret_id, key.env_var.as_deref())
+        .map_err(|e| secret_error(name, key.env_var.as_deref(), &e))?
         .ok_or_else(|| {
-            failed(match &key.env {
+            failed(match &key.env_var {
                 Some(var) => format!(
                     "key `{name}` has no value: store one or set environment variable `{var}`"
                 ),
@@ -219,7 +219,7 @@ pub(crate) fn add(ctx: &Ctx, request: &AddKey) -> Result<(Vec<String>, Config), 
             Key {
                 provider: request.provider.clone(),
                 tier: request.tier,
-                env: request.env.clone(),
+                env_var: request.env_var.clone(),
             },
         );
     }
@@ -228,7 +228,7 @@ pub(crate) fn add(ctx: &Ctx, request: &AddKey) -> Result<(Vec<String>, Config), 
     let secret_id = request
         .value
         .as_ref()
-        .map(|v| store_secret(ctx, name, request.env.as_deref(), v))
+        .map(|v| store_secret(ctx, name, request.env_var.as_deref(), v))
         .transpose()?;
     let keys_before = keys.clone();
     let old = keys.binding(&request.provider, name).cloned();
@@ -328,7 +328,7 @@ pub(crate) fn set_env(
         .keys
         .get_mut(name)
         .ok_or_else(|| unknown_key(name))?
-        .env = env;
+        .env_var = env;
     tx.save(&before, &after)?;
     Ok((collect_garbage(ctx, &tx, &mut tx.keys()?), after))
 }
@@ -375,7 +375,7 @@ pub(crate) fn list(ctx: &Ctx) -> Result<Vec<KeyInfo>, ApiError> {
             let secret_id = keys
                 .binding(&key.provider, name)
                 .and_then(|b| b.secret_id.as_deref());
-            let (value, warning) = match ctx.secrets.get(secret_id, key.env.as_deref()) {
+            let (value, warning) = match ctx.secrets.get(secret_id, key.env_var.as_deref()) {
                 Ok(Some(r)) => (Ok((r.origin, r.value.expose().len())), r.warning),
                 Ok(None) => (Err("no value".to_owned()), None),
                 Err(e) => (Err(e.to_string()), None),
@@ -384,7 +384,7 @@ pub(crate) fn list(ctx: &Ctx) -> Result<Vec<KeyInfo>, ApiError> {
                 name: name.clone(),
                 provider: key.provider.clone(),
                 tier: key.tier,
-                env: key.env.clone(),
+                env_var: key.env_var.clone(),
                 value,
                 approved,
                 warning,

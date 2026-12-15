@@ -33,29 +33,29 @@ pub struct Harness {
 pub const CONFIG: &str = r#"
 [providers.p]
 kind = "fake"
-price_in = 0.0053
-price_out = 0.0315
+price_input_per_min = 0.0053
+price_output_per_min = 0.0315
 
 [keys.paid]
 provider = "p"
 tier = "paid"
-env = "PAID"
+env_var = "PAID"
 
 [keys.free]
 provider = "p"
 tier = "free"
-env = "FREE"
+env_var = "FREE"
 
 [[devices]]
 id = "video_in"
-kind = "sink"
+kind = "speaker"
 description = "Video"
 
 [[profiles]]
 name = "video"
 [[profiles.directions]]
-source = "video_in"
-target = "ru"
+input = "video_in"
+target_language = "ru"
 key = "paid"
 "#;
 

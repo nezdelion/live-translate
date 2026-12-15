@@ -22,11 +22,11 @@ const SPARE: &str = r#"
 [keys.spare]
 provider = "p"
 tier = "paid"
-env = "PAID"
+env_var = "PAID"
 
 [[devices]]
 id = "spare_in"
-kind = "sink"
+kind = "speaker"
 description = "Spare"
 "#;
 
@@ -145,11 +145,14 @@ async fn another_process_run_blocks_start_and_its_entities_until_killed() {
         other => panic!("expected RunElsewhere, got {other:?}"),
     }
     let mut changed = profile("video", "video_in", "free");
-    changed.directions[0].target = "de".into();
+    changed.directions[0].target_language = "de".into();
     elsewhere(h.engine.update_profile(changed).await, pid);
     elsewhere(h.engine.set_key_env("paid", None).await, pid);
     let draft = h.engine.export_draft().await.unwrap();
-    let text = draft.text.replace("price_in = 0.0053", "price_in = 0.006");
+    let text = draft.text.replace(
+        "price_input_per_min = 0.0053",
+        "price_input_per_min = 0.006",
+    );
     elsewhere(h.engine.apply_draft(Draft { text, ..draft }).await, pid);
     // Nothing of the other run: allowed.
     h.engine

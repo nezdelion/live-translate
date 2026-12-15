@@ -23,12 +23,14 @@ fn tier(tier: Tier) -> &'static str {
 pub fn devices(list: &DeviceList) -> String {
     let mut text = String::new();
     if list.devices.is_empty() {
-        text.push_str("no devices; add one with `lt devices add-sink` or `lt devices add-mic`\n");
+        text.push_str(
+            "no devices; add one with `lt devices add-speaker` or `lt devices add-mic`\n",
+        );
     }
     for status in &list.devices {
         let d = &status.device;
         let kind = match d.kind {
-            DeviceKind::Sink => "sink",
+            DeviceKind::Speaker => "speaker",
             DeviceKind::Mic => "mic",
         };
         let presence = match status.presence {
@@ -72,7 +74,10 @@ pub fn orphans(names: &[String]) -> String {
 
 pub fn provider(info: &ProviderInfo) -> String {
     let p = &info.provider;
-    let prices = format!("${}/min in, ${}/min out", p.price_in, p.price_out);
+    let prices = format!(
+        "${}/min in, ${}/min out",
+        p.price_input_per_min, p.price_output_per_min
+    );
     match &info.details {
         Ok(d) => {
             let rest = d
@@ -142,9 +147,9 @@ pub fn keys(list: &[KeyInfo]) -> String {
             Err(why) => why.clone(),
         };
         let env = key
-            .env
+            .env_var
             .as_deref()
-            .map_or_else(String::new, |v| format!("  env {v}"));
+            .map_or_else(String::new, |v| format!("  env_var {v}"));
         let approval = if key.approved {
             ""
         } else {
@@ -185,7 +190,7 @@ pub fn profile_line(profile: &Profile) -> String {
     let directions: Vec<String> = profile
         .directions
         .iter()
-        .map(|d| format!("{} -> {}", d.source, d.target))
+        .map(|d| format!("{} -> {}", d.input, d.target_language))
         .collect();
     format!("{}  {}", profile.name, directions.join(", "))
 }
@@ -197,21 +202,21 @@ pub fn profile(profile: &Profile) -> String {
         let _ = writeln!(
             text,
             "{label}: {} -> {} (key {})",
-            d.source, d.target, d.key
+            d.input, d.target_language, d.key
         );
         let option = |name: &str, value: Option<&str>| {
             value.map_or_else(String::new, |v| format!("   {name}: {v}\n"))
         };
-        text.push_str(&option("source language", d.source_language.as_deref()));
+        text.push_str(&option("source_language", d.source_language.as_deref()));
         text.push_str(&option("output", d.output.as_deref()));
         text.push_str(&option("voice", d.voice.as_deref()));
         let _ = writeln!(
             text,
-            "   speed {}, echo {}, gate {} dBFS, idle close {} s",
-            d.speed,
-            yes(d.echo),
-            d.gate_db,
-            d.idle_close
+            "   playback_speed {}, echo_target_language {}, silence_threshold_db {}, close_after_silence_s {}",
+            d.playback_speed,
+            yes(d.echo_target_language),
+            d.silence_threshold_db,
+            d.close_after_silence_s
         );
     }
     text.trim_end().to_owned()

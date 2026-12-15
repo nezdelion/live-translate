@@ -63,19 +63,19 @@ kind = "nope"
 [keys.kb]
 provider = "b"
 tier = "paid"
-env = "PAID"
+env_var = "PAID"
 [keys.ks]
 provider = "s"
 tier = "paid"
-env = "PAID"
+env_var = "PAID"
 [keys.kx]
 provider = "x"
 tier = "paid"
-env = "PAID"
+env_var = "PAID"
 [keys.kn]
 provider = "n"
 tier = "paid"
-env = "PAID"
+env_var = "PAID"
 "#;
 
 fn invalid(result: Result<(), ApiError>) -> String {
@@ -153,7 +153,7 @@ async fn transcript_only_kind_runs_without_output() {
 #[tokio::test(flavor = "multi_thread")]
 async fn unknown_kind_is_reported_and_only_its_profiles_refuse_to_start() {
     let config = format!(
-        "{CONFIG}{KINDS}\n[[profiles]]\nname = \"lost\"\n[[profiles.directions]]\nsource = \"video_in\"\ntarget = \"ru\"\nkey = \"kn\"\n"
+        "{CONFIG}{KINDS}\n[[profiles]]\nname = \"lost\"\n[[profiles.directions]]\ninput = \"video_in\"\ntarget_language = \"ru\"\nkey = \"kn\"\n"
     );
     let h = Harness::with_kinds(Some(&config), &[basic(), subs(), strict()]);
     let providers = h.engine.providers().await.unwrap();

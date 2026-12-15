@@ -32,15 +32,15 @@ fn draft_files(sb: &Sandbox) -> Vec<std::path::PathBuf> {
 fn an_invalid_draft_lists_every_error_and_is_deleted_when_reopening_is_declined() {
     let sb = sandbox();
     let audio = AudioServer::start(&sb);
-    sb.lt(&["devices", "add-sink", "e2e_in"])
+    sb.lt(&["devices", "add-speaker", "e2e_in"])
         .run()
         .expect_code(0);
     let before = sb.snapshot(&audio);
     // Two mistakes: a plain `ws://` endpoint off loopback and a profile with an unknown key.
     let bad_profile = profile("p").replace("key = \"paid\"", "key = \"nokey\"");
     let editor = sb.editor(&format!(
-        "sed -i -e '/^\\[providers.gemini\\]$/,/^\\[/{{/^endpoint = /d}}' \
-         -e 's|^\\[providers.gemini\\]$|&\\nendpoint = \"ws://example.com/ws\"|' \"$1\"\n{}",
+        "sed -i -e '/^\\[providers.gemini\\]$/,/^\\[/{{/^session_endpoint = /d}}' \
+         -e 's|^\\[providers.gemini\\]$|&\\nsession_endpoint = \"ws://example.com/ws\"|' \"$1\"\n{}",
         append(&bad_profile)
     ));
     // Reopening is declined by an empty answer, then by "n".
@@ -93,7 +93,7 @@ fn an_invalid_draft_reopened_and_fixed_is_saved() {
 fn an_editor_closed_without_saving_changes_nothing_and_leaves_no_draft() {
     let sb = sandbox();
     let audio = AudioServer::start(&sb);
-    sb.lt(&["devices", "add-sink", "e2e_in"])
+    sb.lt(&["devices", "add-speaker", "e2e_in"])
         .run()
         .expect_code(0);
     let before = sb.snapshot(&audio);
@@ -150,7 +150,7 @@ fn a_stale_draft_is_rejected_keeps_the_other_change_and_can_be_applied_again() {
     let mut edit: Proc = sb.lt(&["config", "edit"]).env("EDITOR", &editor).spawn();
     wait_open(&open);
     // Another process changes the config while the draft is open.
-    sb.lt(&["devices", "add-sink", "e2e_in"])
+    sb.lt(&["devices", "add-speaker", "e2e_in"])
         .run()
         .expect_code(0);
     release(&go);

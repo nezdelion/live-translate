@@ -23,29 +23,29 @@ use crate::{Console, FAILED, OK, RUN_ELSEWHERE, USAGE, run};
 const CONFIG: &str = r#"
 [providers.gemini]
 kind = "fake"
-price_in = 0.0053
-price_out = 0.0315
+price_input_per_min = 0.0053
+price_output_per_min = 0.0315
 
 [keys.paid]
 provider = "gemini"
 tier = "paid"
-env = "PAID"
+env_var = "PAID"
 
 [keys.free]
 provider = "gemini"
 tier = "free"
-env = "FREE"
+env_var = "FREE"
 
 [[devices]]
 id = "video_in"
-kind = "sink"
+kind = "speaker"
 description = "Video"
 
 [[profiles]]
 name = "video"
 [[profiles.directions]]
-source = "video_in"
-target = "ru"
+input = "video_in"
+target_language = "ru"
 key = "paid"
 "#;
 
@@ -249,17 +249,20 @@ async fn help_needs_no_engine_and_bad_usage_exits_2() {
 async fn device_commands() {
     let env = Env::new();
     assert_eq!(
-        env.lt("devices add-sink call_in --description Video-In --persist")
+        env.lt("devices add-speaker call_in --description Video-In --persist")
             .await,
         OK
     );
     assert_eq!(env.lt("devices list").await, OK);
     let out = env.screen.out();
     assert!(
-        out.contains("call_in  sink  \"Video-In\"  present, persistent"),
+        out.contains("call_in  speaker  \"Video-In\"  present, persistent"),
         "{out}"
     );
-    assert!(out.contains("video_in  sink  \"Video\"  missing"), "{out}");
+    assert!(
+        out.contains("video_in  speaker  \"Video\"  missing"),
+        "{out}"
+    );
 
     assert_eq!(env.lt("devices persist call_in off").await, OK);
     assert_eq!(env.lt("devices list").await, OK);
@@ -267,7 +270,7 @@ async fn device_commands() {
     let listed = out.lines().rfind(|l| l.contains("present"));
     assert_eq!(
         listed,
-        Some("call_in  sink  \"Video-In\"  present"),
+        Some("call_in  speaker  \"Video-In\"  present"),
         "{out}"
     );
 }
@@ -336,10 +339,14 @@ async fn config_edit_applies_a_valid_draft() {
     let env = Env::new();
     env.screen.editor(|path| {
         let text = std::fs::read_to_string(path).unwrap();
-        std::fs::write(path, text.replace("target = \"ru\"", "target = \"de\"")).unwrap();
+        std::fs::write(
+            path,
+            text.replace("target_language = \"ru\"", "target_language = \"de\""),
+        )
+        .unwrap();
     });
     assert_eq!(env.lt("config edit").await, OK);
-    assert!(env.config().contains("target = \"de\""));
+    assert!(env.config().contains("target_language = \"de\""));
     assert!(!lock(&env.screen.edited)[0].exists());
 }
 
@@ -374,7 +381,11 @@ async fn config_changed_meanwhile_keeps_both_edits() {
         let current = std::fs::read_to_string(&config).unwrap();
         std::fs::write(&config, format!("auto_start = true\n{current}")).unwrap();
         let text = std::fs::read_to_string(path).unwrap();
-        std::fs::write(path, text.replace("target = \"ru\"", "target = \"de\"")).unwrap();
+        std::fs::write(
+            path,
+            text.replace("target_language = \"ru\"", "target_language = \"de\""),
+        )
+        .unwrap();
     });
     assert_eq!(env.lt("config edit").await, FAILED);
     let draft = lock(&env.screen.edited)[0].clone();
@@ -382,7 +393,7 @@ async fn config_changed_meanwhile_keeps_both_edits() {
     assert!(
         std::fs::read_to_string(&draft)
             .unwrap()
-            .contains("target = \"de\"")
+            .contains("target_language = \"de\"")
     );
     std::fs::remove_file(draft).unwrap();
 }
@@ -477,7 +488,7 @@ async fn readme_commands_work_as_written() {
         .filter(|l| l.starts_with("lt "))
         .collect();
     for entry in [
-        "lt devices add-sink",
+        "lt devices add-speaker",
         "lt keys add",
         "lt config edit",
         "lt run video",

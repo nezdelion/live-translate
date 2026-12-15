@@ -17,7 +17,7 @@ use lt_testkit::{Connect, Played, chunk, fatal, lock};
 const TWO_WAY: &str = r#"
 [[devices]]
 id = "call_in"
-kind = "sink"
+kind = "speaker"
 description = "Call"
 
 [[devices]]
@@ -28,19 +28,19 @@ description = "Call mic"
 [[profiles]]
 name = "both"
 [[profiles.directions]]
-source = "video_in"
-target = "ru"
+input = "video_in"
+target_language = "ru"
 key = "paid"
 [[profiles.directions]]
-source = "call_in"
-target = "en"
+input = "call_in"
+target_language = "en"
 key = "free"
 
 [[profiles]]
 name = "call"
 [[profiles.directions]]
-source = "video_in"
-target = "ru"
+input = "video_in"
+target_language = "ru"
 key = "paid"
 output = "call_mic"
 "#;
@@ -333,7 +333,9 @@ async fn profile_changes_follow_the_running_profile() {
     let (_, before) = cost().await;
 
     let draft = h.engine.export_draft().await.unwrap();
-    let text = draft.text.replace("price_in = 0.0053", "price_in = 1.0");
+    let text = draft
+        .text
+        .replace("price_input_per_min = 0.0053", "price_input_per_min = 1.0");
     h.engine.apply_draft(Draft { text, ..draft }).await.unwrap();
     let (same, after) = cost().await;
     assert_eq!(same, id);
@@ -395,7 +397,7 @@ async fn device_key_and_settings_commands() {
     h.devices.fail_persistence.store(true, Ordering::SeqCst);
     let device = Device {
         id: "extra".into(),
-        kind: DeviceKind::Sink,
+        kind: DeviceKind::Speaker,
         description: "Extra".into(),
         persist: true,
     };

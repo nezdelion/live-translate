@@ -115,13 +115,13 @@ impl Row {
 }
 
 fn add_sink(sb: &Sandbox) {
-    sb.lt(&["devices", "add-sink", "e2e_in"])
+    sb.lt(&["devices", "add-speaker", "e2e_in"])
         .run()
         .expect_code(0);
 }
 
 fn add_persistent_sink(sb: &Sandbox) {
-    sb.lt(&["devices", "add-sink", "e2e_in", "--persist"])
+    sb.lt(&["devices", "add-speaker", "e2e_in", "--persist"])
         .run()
         .expect_code(0);
 }
@@ -182,11 +182,11 @@ fn env_key(sb: &Sandbox) {
 
 const ENV: &[(&str, &str)] = &[("E2E_ENV_KEY", "e2e-dummy-row-value")];
 const VIDEO_APPEND: &str = "cat >> \"$1\" <<'EOF'\n\
-[[profiles]]\nname = \"video\"\n[[profiles.directions]]\nsource = \"e2e_in\"\ntarget = \"ru\"\nkey = \"paid\"\nEOF";
+[[profiles]]\nname = \"video\"\n[[profiles.directions]]\ninput = \"e2e_in\"\ntarget_language = \"ru\"\nkey = \"paid\"\nEOF";
 
 const ROWS: &[Row] = &[
     Row {
-        args: &["devices", "add-sink", "e2e_in"],
+        args: &["devices", "add-speaker", "e2e_in"],
         first: Expect {
             // A device that is not persistent leaves the persistence file without modules.
             changed: &[

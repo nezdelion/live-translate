@@ -75,8 +75,8 @@ enum Command {
 enum DevicesCommand {
     /// Configured devices, their presence, and the audio endpoints of the system.
     List,
-    /// Creates a virtual sink applications can play into.
-    AddSink(AddDevice),
+    /// Creates a virtual speaker: a sink applications can play into.
+    AddSpeaker(AddDevice),
     /// Creates a virtual microphone applications can record from.
     AddMic(AddDevice),
     /// Keeps a device across audio server restarts, or not.
@@ -322,9 +322,9 @@ async fn devices(engine: &EngineHandle, console: &mut dyn Console, command: Devi
             }
             Err(e) => fail(console, &e),
         },
-        DevicesCommand::AddSink(args) => done(
+        DevicesCommand::AddSpeaker(args) => done(
             console,
-            engine.add_device(add(args, DeviceKind::Sink)).await,
+            engine.add_device(add(args, DeviceKind::Speaker)).await,
         ),
         DevicesCommand::AddMic(args) => {
             done(console, engine.add_device(add(args, DeviceKind::Mic)).await)
@@ -453,7 +453,7 @@ async fn keys(engine: &EngineHandle, console: &mut dyn Console, command: KeysCom
                     // A replace keeps the key's tier.
                     Some(TierArg::Paid) | None => Tier::Paid,
                 },
-                env,
+                env_var: env,
                 value: (!value.is_empty()).then(|| lt_engine::Credential::new(value)),
                 replace,
             };

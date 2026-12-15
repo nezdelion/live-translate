@@ -19,17 +19,17 @@ const DUPLEX_PROFILE: &str = r#"
 [[profiles]]
 name = "duplex"
 [[profiles.directions]]
-source = "e2e_a"
-target = "en"
+input = "e2e_a"
+target_language = "en"
 key = "paid"
 output = "out_a"
-idle_close = 10
+close_after_silence_s = 10
 [[profiles.directions]]
-source = "e2e_b"
-target = "ru"
+input = "e2e_b"
+target_language = "ru"
 key = "free"
 output = "out_b"
-idle_close = 10
+close_after_silence_s = 10
 "#;
 
 /// Audio server with managed sinks `e2e_a` and `e2e_b`, test sinks `out_a` and `out_b`, keys
@@ -42,7 +42,9 @@ fn duplex(sb: &mut Sandbox, script: Script) -> (AudioServer, Fake) {
     sb.set_env("GEMINI_API_KEY_FREE", &free);
     let fake = Fake::start(script.key("paid", &paid).key("free", &free));
     for sink in ["e2e_a", "e2e_b"] {
-        sb.lt(&["devices", "add-sink", sink]).run().expect_code(0);
+        sb.lt(&["devices", "add-speaker", sink])
+            .run()
+            .expect_code(0);
     }
     for sink in ["out_a", "out_b"] {
         audio.load_null_sink(sink);

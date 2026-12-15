@@ -239,7 +239,7 @@ async fn h03_consecutive_goaways_keep_the_oldest_drain_and_audio_order() {
 
 #[tokio::test(start_paused = true)]
 async fn m01_goaway_retry_does_not_reopen_an_idle_run() {
-    let h = Harness::new(Some(&format!("{CONFIG}idle_close = 10.0\n")));
+    let h = Harness::new(Some(&format!("{CONFIG}close_after_silence_s = 10.0\n")));
     let feed = start(&h).await;
     feed.send(chunk(1, true)).unwrap();
     settle().await;
@@ -411,7 +411,7 @@ async fn m26_interrupting_the_new_session_preserves_the_previous_turn() {
 
 #[tokio::test(start_paused = true)]
 async fn r07_fresh_speech_waits_for_a_slot_when_two_sessions_are_draining() {
-    let h = Harness::new(Some(&format!("{CONFIG}idle_close = 10.0\n")));
+    let h = Harness::new(Some(&format!("{CONFIG}close_after_silence_s = 10.0\n")));
     let feed = start(&h).await;
     feed.send(chunk(1, true)).unwrap();
     settle().await;
@@ -448,7 +448,7 @@ async fn r07_fresh_speech_waits_for_a_slot_when_two_sessions_are_draining() {
 async fn r08_closing_a_replacement_during_a_drain_seals_its_held_audio() {
     let mut audible_by_close = Vec::new();
     for idle_close in [false, true] {
-        let h = Harness::new(Some(&format!("{CONFIG}idle_close = 10.0\n")));
+        let h = Harness::new(Some(&format!("{CONFIG}close_after_silence_s = 10.0\n")));
         let feed = start(&h).await;
         feed.send(chunk(1, true)).unwrap();
         settle().await;

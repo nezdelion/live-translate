@@ -13,12 +13,12 @@ in the system secret store (GNOME Keyring, KWallet) or read from an environment 
 
 ### Devices
 
-A virtual sink is an output that applications (a video player, a call app) play into; the
+A virtual speaker is an output that applications (a video player, a call app) play into; the
 translator listens to it. A virtual microphone is an input that call apps record from; the
 translator speaks into it.
 
 ```sh
-lt devices add-sink video_in --description Video-In --persist
+lt devices add-speaker video_in --description Video-In --persist
 lt devices add-mic call_mic --description Translated-Mic
 lt devices list
 ```
@@ -67,10 +67,17 @@ the config in `$EDITOR` and applies it when you close the editor:
 [[profiles]]
 name = "video"
 [[profiles.directions]]
-source = "video_in"
-target = "ru"
+input = "video_in"
+target_language = "ru"
 key = "work"
 ```
+
+Optional direction keys: `output` (endpoint to play into, default the system output),
+`voice`, `playback_speed` (0.5-3, default 1), `echo_target_language` (also speak speech that
+is already in the target language, default false), `silence_threshold_db` (quieter input
+counts as silence and, apart from a moment around speech, is not sent; -90 to 0, default -50)
+and `close_after_silence_s` (close the session after this much silence, it reopens on sound;
+10-110, default 90).
 
 ```sh
 lt config edit
@@ -121,7 +128,7 @@ The prototype in `prototype/` keeps working on its own; both can be installed si
 
 1. Remove the prototype's devices with `uv run translate.py teardown` in `prototype/` (it
    deletes only its own devices and its own `live-translate.conf`).
-2. Create devices with `lt devices add-sink` / `lt devices add-mic` and point your apps at
+2. Create devices with `lt devices add-speaker` / `lt devices add-mic` and point your apps at
    them.
 3. Keep `GEMINI_API_KEY` / `GEMINI_API_KEY_FREE` (the default keys read them) or store the
    values with `lt keys add`.

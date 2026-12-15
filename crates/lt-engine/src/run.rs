@@ -185,7 +185,7 @@ fn target(config: &Config, directions: &[Direction], d: &Direction) -> PlaybackT
         None => PlaybackTarget::Default {
             avoid: directions
                 .iter()
-                .map(|d| config.played_sink(&d.source))
+                .map(|d| config.played_sink(&d.input))
                 .collect(),
         },
     }
@@ -386,7 +386,8 @@ pub(crate) async fn start(
         }
         let output = if key.kind.capabilities().speech_output {
             let target = target(&config, &directions, d);
-            let out = open_output(&ctx, run_id, &direction, &target, d.speed, &notes).await?;
+            let out =
+                open_output(&ctx, run_id, &direction, &target, d.playback_speed, &notes).await?;
             output_guard.0.push(out.clone());
             Some(out)
         } else {
@@ -394,7 +395,7 @@ pub(crate) async fn start(
         };
         let capture = ctx
             .audio
-            .open_capture(&d.source)
+            .open_capture(&d.input)
             .await
             .map_err(|e| failed(format!("direction {}: {e}", direction.label)))?;
         runners.push(Runner {
@@ -409,15 +410,15 @@ pub(crate) async fn start(
                 kind: key.kind,
                 provider: key.provider,
                 config: SessionConfig {
-                    target: d.target.clone(),
+                    target: d.target_language.clone(),
                     source_language: d.source_language.clone(),
-                    echo: d.echo,
+                    echo: d.echo_target_language,
                     voice: d.voice.clone(),
                 },
                 key: key.credential,
             }),
-            gate_db: d.gate_db,
-            gate: Gate::new(Duration::from_secs_f64(d.idle_close)),
+            gate_db: d.silence_threshold_db,
+            gate: Gate::new(Duration::from_secs_f64(d.close_after_silence_s)),
         });
     }
     output_guard.0.clear();

@@ -12,7 +12,7 @@ use crate::provider::ProviderRegistry;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidationError {
-    /// Where the problem is, for example `profiles.video.B.speed`.
+    /// Where the problem is, for example `profiles.video.B.playback_speed`.
     pub path: String,
     pub message: String,
 }
@@ -112,8 +112,8 @@ impl Validator<'_> {
             let path = format!("providers.{id}");
             self.name(&path, id);
             for (field, price) in [
-                ("price_in", provider.price_in),
-                ("price_out", provider.price_out),
+                ("price_input_per_min", provider.price_input_per_min),
+                ("price_output_per_min", provider.price_output_per_min),
             ] {
                 if !(price.is_finite() && price >= 0.0) {
                     self.error(
@@ -122,8 +122,8 @@ impl Validator<'_> {
                     );
                 }
             }
-            if let Some(endpoint) = &provider.endpoint {
-                self.endpoint(&path, "endpoint", endpoint, "wss", "ws");
+            if let Some(endpoint) = &provider.session_endpoint {
+                self.endpoint(&path, "session_endpoint", endpoint, "wss", "ws");
             }
             if let Some(endpoint) = &provider.rest_endpoint {
                 self.endpoint(&path, "rest_endpoint", endpoint, "https", "http");
@@ -159,7 +159,7 @@ impl Validator<'_> {
             if !self.config.providers.contains_key(&key.provider) {
                 self.error(path.clone(), format!("unknown provider `{}`", key.provider));
             }
-            if let Some(env) = &key.env {
+            if let Some(env) = &key.env_var {
                 let valid = env
                     .chars()
                     .next()
@@ -167,7 +167,7 @@ impl Validator<'_> {
                     && env.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
                 if !valid {
                     self.error(
-                        format!("{path}.env"),
+                        format!("{path}.env_var"),
                         format!("`{env}` is not a valid environment variable name"),
                     );
                 }
@@ -233,18 +233,31 @@ impl Validator<'_> {
     }
 
     fn direction(&mut self, path: &str, d: &Direction) {
-        if d.target.is_empty() {
-            self.error(format!("{path}.target"), "target language is empty");
-        }
-        if let Some(sink) = d.source.strip_suffix(".monitor") {
+        if d.target_language.is_empty() {
             self.error(
-                format!("{path}.source"),
+                format!("{path}.target_language"),
+                "target language is empty",
+            );
+        }
+        if let Some(sink) = d.input.strip_suffix(".monitor") {
+            self.error(
+                format!("{path}.input"),
                 format!("use the sink name `{sink}`, not its monitor"),
             );
         }
-        self.range(path, "speed", d.speed, &SPEED);
-        self.range(path, "gate_db", d.gate_db, &GATE_DB);
-        self.range(path, "idle_close", d.idle_close, &IDLE_CLOSE);
+        self.range(path, "playback_speed", d.playback_speed, &SPEED);
+        self.range(
+            path,
+            "silence_threshold_db",
+            d.silence_threshold_db,
+            &GATE_DB,
+        );
+        self.range(
+            path,
+            "close_after_silence_s",
+            d.close_after_silence_s,
+            &IDLE_CLOSE,
+        );
 
         let Some(key) = self.config.keys.get(&d.key) else {
             self.error(format!("{path}.key"), format!("unknown key `{}`", d.key));
@@ -263,15 +276,15 @@ impl Validator<'_> {
         let caps = kind.capabilities();
         let unsupported = [
             ("voice", d.voice.is_some() && !caps.voice_selection),
-            ("echo", d.echo && !caps.echo),
+            ("echo_target_language", d.echo_target_language && !caps.echo),
             (
                 "source_language",
                 d.source_language.is_some() && !caps.source_selection,
             ),
             ("output", d.output.is_some() && !caps.speech_output),
             (
-                "speed",
-                (d.speed - 1.0).abs() > f64::EPSILON && !caps.speech_output,
+                "playback_speed",
+                (d.playback_speed - 1.0).abs() > f64::EPSILON && !caps.speech_output,
             ),
         ];
         for (option, set) in unsupported {
@@ -288,10 +301,13 @@ impl Validator<'_> {
                 format!("provider `{id}` requires `source_language`"),
             );
         }
-        if !d.target.is_empty() && !caps.target_languages.supports(&d.target) {
+        if !d.target_language.is_empty() && !caps.target_languages.supports(&d.target_language) {
             self.error(
-                format!("{path}.target"),
-                format!("`{}` is not supported by provider `{id}`", d.target),
+                format!("{path}.target_language"),
+                format!(
+                    "`{}` is not supported by provider `{id}`",
+                    d.target_language
+                ),
             );
         }
     }
@@ -301,7 +317,7 @@ impl Validator<'_> {
         let captured: Vec<String> = profile
             .directions
             .iter()
-            .map(|d| self.captured_sink(&d.source))
+            .map(|d| self.captured_sink(&d.input))
             .collect();
         if captured.len() == 2 && captured[0] == captured[1] {
             self.error(path.to_owned(), "a source can feed only one direction");
@@ -441,11 +457,11 @@ mod tests {
             "subs".into(),
             Provider {
                 kind: "subtitles".into(),
-                endpoint: None,
+                session_endpoint: None,
                 rest_endpoint: None,
                 model: None,
-                price_in: 0.0,
-                price_out: 0.0,
+                price_input_per_min: 0.0,
+                price_output_per_min: 0.0,
             },
         );
         config.keys.insert(
@@ -453,13 +469,13 @@ mod tests {
             Key {
                 provider: "subs".into(),
                 tier: Tier::Paid,
-                env: None,
+                env_var: None,
             },
         );
         config.devices = vec![
             Device {
                 id: "video_in".into(),
-                kind: DeviceKind::Sink,
+                kind: DeviceKind::Speaker,
                 description: "Video-In".into(),
                 persist: true,
             },
@@ -517,13 +533,13 @@ mod tests {
         );
         assert_eq!(errors(&call), [] as [String; 0]);
         let local = with_provider(|p| {
-            p.endpoint = Some("ws://127.0.0.1:9000/ws".into());
+            p.session_endpoint = Some("ws://127.0.0.1:9000/ws".into());
             p.rest_endpoint = Some("http://[::1]:9001".into());
         });
         assert_eq!(errors(&local), [] as [String; 0]);
         let subtitles = with_direction(|d| {
             d.key = "subs".into();
-            d.target = "xx".into();
+            d.target_language = "xx".into();
             d.source_language = Some("en".into());
         });
         assert_eq!(errors(&subtitles), [] as [String; 0]);
@@ -551,11 +567,11 @@ mod tests {
             Key {
                 provider: "gemini-proxy".into(),
                 tier: Tier::Paid,
-                env: None,
+                env_var: None,
             },
         );
         let mut bad_env = base();
-        bad_env.keys["paid"].env = Some("MY KEY".into());
+        bad_env.keys["paid"].env_var = Some("MY KEY".into());
         let mut empty_name = base();
         empty_name.profiles[0].name = String::new();
         let mut bad_device_id = base();
@@ -595,8 +611,8 @@ mod tests {
             ),
             (
                 "empty target",
-                with_direction(|d| d.target.clear()),
-                "profiles.video.A.target: target language is empty",
+                with_direction(|d| d.target_language.clear()),
+                "profiles.video.A.target_language: target language is empty",
             ),
             (
                 "unknown key",
@@ -611,47 +627,47 @@ mod tests {
             (
                 "bad env name",
                 bad_env,
-                "keys.paid.env: `MY KEY` is not a valid environment variable name",
+                "keys.paid.env_var: `MY KEY` is not a valid environment variable name",
             ),
             (
                 "speed NaN",
-                with_direction(|d| d.speed = f64::NAN),
-                "profiles.video.A.speed: `speed` must be a number from 0.5 to 3",
+                with_direction(|d| d.playback_speed = f64::NAN),
+                "profiles.video.A.playback_speed: `playback_speed` must be a number from 0.5 to 3",
             ),
             (
                 "speed range",
-                with_direction(|d| d.speed = 3.5),
-                "profiles.video.A.speed: `speed` must be a number from 0.5 to 3",
+                with_direction(|d| d.playback_speed = 3.5),
+                "profiles.video.A.playback_speed: `playback_speed` must be a number from 0.5 to 3",
             ),
             (
                 "gate range",
-                with_direction(|d| d.gate_db = 1.0),
-                "profiles.video.A.gate_db: `gate_db` must be a number from -90 to 0",
+                with_direction(|d| d.silence_threshold_db = 1.0),
+                "profiles.video.A.silence_threshold_db: `silence_threshold_db` must be a number from -90 to 0",
             ),
             (
                 "gate infinite",
-                with_direction(|d| d.gate_db = f64::NEG_INFINITY),
-                "profiles.video.A.gate_db: `gate_db` must be a number from -90 to 0",
+                with_direction(|d| d.silence_threshold_db = f64::NEG_INFINITY),
+                "profiles.video.A.silence_threshold_db: `silence_threshold_db` must be a number from -90 to 0",
             ),
             (
                 "idle low",
-                with_direction(|d| d.idle_close = 9.0),
-                "profiles.video.A.idle_close: `idle_close` must be a number from 10 to 110",
+                with_direction(|d| d.close_after_silence_s = 9.0),
+                "profiles.video.A.close_after_silence_s: `close_after_silence_s` must be a number from 10 to 110",
             ),
             (
                 "idle high",
-                with_direction(|d| d.idle_close = 120.0),
-                "profiles.video.A.idle_close: `idle_close` must be a number from 10 to 110",
+                with_direction(|d| d.close_after_silence_s = 120.0),
+                "profiles.video.A.close_after_silence_s: `close_after_silence_s` must be a number from 10 to 110",
             ),
             (
                 "negative price",
-                with_provider(|p| p.price_out = -1.0),
-                "providers.gemini.price_out: `price_out` must be a number >= 0",
+                with_provider(|p| p.price_output_per_min = -1.0),
+                "providers.gemini.price_output_per_min: `price_output_per_min` must be a number >= 0",
             ),
             (
                 "NaN price",
-                with_provider(|p| p.price_in = f64::NAN),
-                "providers.gemini.price_in: `price_in` must be a number >= 0",
+                with_provider(|p| p.price_input_per_min = f64::NAN),
+                "providers.gemini.price_input_per_min: `price_input_per_min` must be a number >= 0",
             ),
             (
                 "bad device id",
@@ -699,8 +715,8 @@ mod tests {
             ),
             (
                 "sink monitor as source",
-                with_direction(|d| d.source = "video_in.monitor".into()),
-                "profiles.video.A.source: use the sink name `video_in`, not its monitor",
+                with_direction(|d| d.input = "video_in.monitor".into()),
+                "profiles.video.A.input: use the sink name `video_in`, not its monitor",
             ),
             (
                 "own output captured",
@@ -709,8 +725,8 @@ mod tests {
             ),
             (
                 "plain remote session endpoint",
-                with_provider(|p| p.endpoint = Some("ws://192.168.1.10:8080/ws".into())),
-                "providers.gemini.endpoint: `ws://` is allowed only for localhost; API keys would be sent unencrypted",
+                with_provider(|p| p.session_endpoint = Some("ws://192.168.1.10:8080/ws".into())),
+                "providers.gemini.session_endpoint: `ws://` is allowed only for localhost; API keys would be sent unencrypted",
             ),
             (
                 "plain remote REST endpoint",
@@ -719,8 +735,8 @@ mod tests {
             ),
             (
                 "wrong scheme",
-                with_provider(|p| p.endpoint = Some("https://example.com/ws".into())),
-                "providers.gemini.endpoint: must be a `wss://` URL",
+                with_provider(|p| p.session_endpoint = Some("https://example.com/ws".into())),
+                "providers.gemini.session_endpoint: must be a `wss://` URL",
             ),
             (
                 "kind rule",
@@ -741,9 +757,9 @@ mod tests {
                 with_direction(|d| {
                     d.key = "subs".into();
                     d.source_language = Some("en".into());
-                    d.echo = true;
+                    d.echo_target_language = true;
                 }),
-                "profiles.video.A.echo: option `echo` is not supported by provider `subs`",
+                "profiles.video.A.echo_target_language: option `echo_target_language` is not supported by provider `subs`",
             ),
             (
                 "output on transcript-only",
@@ -759,9 +775,9 @@ mod tests {
                 with_direction(|d| {
                     d.key = "subs".into();
                     d.source_language = Some("en".into());
-                    d.speed = 1.5;
+                    d.playback_speed = 1.5;
                 }),
-                "profiles.video.A.speed: option `speed` is not supported by provider `subs`",
+                "profiles.video.A.playback_speed: option `playback_speed` is not supported by provider `subs`",
             ),
             (
                 "source language unsupported",
@@ -775,8 +791,8 @@ mod tests {
             ),
             (
                 "target outside list",
-                with_direction(|d| d.target = "xx".into()),
-                "profiles.video.A.target: `xx` is not supported by provider `gemini`",
+                with_direction(|d| d.target_language = "xx".into()),
+                "profiles.video.A.target_language: `xx` is not supported by provider `gemini`",
             ),
         ];
         for (rule, config, expected) in cases {
@@ -786,8 +802,8 @@ mod tests {
 
     #[test]
     fn invalid_config_reports_all_errors() {
-        let mut config = with_provider(|p| p.endpoint = Some("ws://example.com".into()));
-        config.profiles[0].directions[0].speed = f64::NAN;
+        let mut config = with_provider(|p| p.session_endpoint = Some("ws://example.com".into()));
+        config.profiles[0].directions[0].playback_speed = f64::NAN;
         assert_eq!(errors(&config).len(), 2);
     }
 
@@ -817,13 +833,13 @@ mod tests {
     #[test]
     fn nan_in_toml_is_rejected() {
         let config: Config = toml::from_str(
-            "[[profiles]]\nname = \"v\"\n[[profiles.directions]]\nsource = \"s\"\ntarget = \"ru\"\nkey = \"k\"\nspeed = nan\n",
+            "[[profiles]]\nname = \"v\"\n[[profiles.directions]]\ninput = \"s\"\ntarget_language = \"ru\"\nkey = \"k\"\nplayback_speed = nan\n",
         )
         .unwrap();
         assert!(
             errors(&config)
                 .iter()
-                .any(|e| e.starts_with("profiles.v.A.speed"))
+                .any(|e| e.starts_with("profiles.v.A.playback_speed"))
         );
     }
 }

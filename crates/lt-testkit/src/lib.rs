@@ -247,12 +247,12 @@ impl ProviderKind for FakeKind {
     fn endpoints(&self, provider: &Provider) -> Endpoints {
         Endpoints {
             session: provider
-                .endpoint
+                .session_endpoint
                 .clone()
                 .unwrap_or_else(|| "wss://fake.example/ws".into()),
             rest: provider.rest_endpoint.clone().or_else(|| {
                 provider
-                    .endpoint
+                    .session_endpoint
                     .is_none()
                     .then(|| "https://fake.example".into())
             }),

@@ -98,7 +98,7 @@ async fn r01_websocket_dependency_logs_never_record_the_credential() {
                 tracing::warn!(target: "lt_bootstrap", "bootstrap warning");
                 log::warn!(target: "lt_gemini", "provider warning via log bridge");
                 let mut config = Config::default();
-                config.providers.get_mut("gemini").unwrap().endpoint = Some(endpoint);
+                config.providers.get_mut("gemini").unwrap().session_endpoint = Some(endpoint);
                 let gemini = GeminiLiveKind::new(Connector::new().unwrap());
                 let mut connected = gemini
                     .connect(

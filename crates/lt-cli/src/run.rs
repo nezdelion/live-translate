@@ -31,9 +31,9 @@ fn request(args: RunArgs) -> StartRequest {
             let mut direction = Direction::new(&from, &to, &key);
             direction.output = args.out;
             direction.voice = args.voice;
-            direction.echo = args.echo;
+            direction.echo_target_language = args.echo;
             if let Some(speed) = args.speed {
-                direction.speed = speed;
+                direction.playback_speed = speed;
             }
             StartRequest::AdHoc(direction)
         }

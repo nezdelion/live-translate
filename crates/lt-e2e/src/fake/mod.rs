@@ -436,7 +436,7 @@ impl Fake {
         }
     }
 
-    /// `ws://127.0.0.1:<port>/ws`, for the provider's `endpoint`.
+    /// `ws://127.0.0.1:<port>/ws`, for the provider's `session_endpoint`.
     pub fn endpoint(&self) -> String {
         format!("ws://{}/ws", self.addr)
     }

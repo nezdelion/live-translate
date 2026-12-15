@@ -21,17 +21,17 @@ const CALL_PROFILE: &str = r#"
 [[profiles]]
 name = "call"
 [[profiles.directions]]
-source = "mic"
-target = "en"
+input = "mic"
+target_language = "en"
 key = "e2e_stored"
 output = "vmic"
-idle_close = 10
+close_after_silence_s = 10
 [[profiles.directions]]
-source = "call_in"
-target = "ru"
+input = "call_in"
+target_language = "ru"
 key = "e2e_env"
 output = "call_out"
-idle_close = 10
+close_after_silence_s = 10
 "#;
 
 /// Frequencies of the sources: A plays 300 Hz, B plays 600 Hz. The fake measures both in
@@ -304,9 +304,9 @@ fn devices(j: &mut Journey) {
         ..
     } = j;
     for args in [
-        &["devices", "add-sink", "e2e_in"][..],
-        &["devices", "add-sink", "mic", "--description", "Test Mic"],
-        &["devices", "add-sink", "call_in"],
+        &["devices", "add-speaker", "e2e_in"][..],
+        &["devices", "add-speaker", "mic", "--description", "Test Mic"],
+        &["devices", "add-speaker", "call_in"],
         &["devices", "add-mic", "vmic", "--description", "Virtual Mic"],
     ] {
         let done = sb.lt(args).run();
@@ -320,8 +320,8 @@ fn devices(j: &mut Journey) {
     let devices = sb.lt(&["devices", "list"]).run();
     devices.expect_code(0);
     for line in [
-        "e2e_in  sink  \"e2e_in\"  present",
-        "mic  sink  \"Test Mic\"  present",
+        "e2e_in  speaker  \"e2e_in\"  present",
+        "mic  speaker  \"Test Mic\"  present",
         "vmic  mic  \"Virtual Mic\"  present",
         "vmic_play  sink  ",
         "(managed: vmic)",
@@ -380,7 +380,7 @@ fn keys(j: &Journey) {
     expect_line(
         &keys,
         "e2e_env ",
-        &["paid", "from $E2E_ENV_KEY", "env E2E_ENV_KEY"],
+        &["paid", "from $E2E_ENV_KEY", "env_var E2E_ENV_KEY"],
     );
     expect_line(&keys, "e2e_stored ", &["free", "stored ("]);
     assert!(!keys.stdout.contains("NOT APPROVED"), "{keys}");
@@ -467,7 +467,7 @@ fn profiles(j: &Journey) {
         "output: vmic",
         "B: call_in -> ru (key e2e_env)",
         "output: call_out",
-        "idle close 10 s",
+        "close_after_silence_s 10",
     ] {
         assert!(shown.stdout.contains(line), "`{line}`:\n{shown}");
     }

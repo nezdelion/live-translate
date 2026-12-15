@@ -101,7 +101,7 @@ mod tests {
     async fn everything_is_unsupported() {
         let device = Device {
             id: "x".into(),
-            kind: DeviceKind::Sink,
+            kind: DeviceKind::Speaker,
             description: "X".into(),
             persist: false,
         };

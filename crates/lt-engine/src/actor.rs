@@ -603,11 +603,12 @@ fn affects(
 fn same_connection(a: &Provider, b: &Provider) -> bool {
     let Provider {
         kind,
-        endpoint,
+        session_endpoint,
         rest_endpoint,
         model,
-        price_in: _,
-        price_out: _,
+        price_input_per_min: _,
+        price_output_per_min: _,
     } = a;
-    (kind, endpoint, rest_endpoint, model) == (&b.kind, &b.endpoint, &b.rest_endpoint, &b.model)
+    (kind, session_endpoint, rest_endpoint, model)
+        == (&b.kind, &b.session_endpoint, &b.rest_endpoint, &b.model)
 }

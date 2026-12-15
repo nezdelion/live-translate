@@ -36,7 +36,7 @@
 //! let key = sb.dummy_key("paid");
 //! sb.set_env("GEMINI_API_KEY", &key);
 //! let fake = Fake::start(Script::default().key("paid", &key));
-//! sb.lt(&["devices", "add-sink", "e2e_in"]).run().expect_code(0);
+//! sb.lt(&["devices", "add-speaker", "e2e_in"]).run().expect_code(0);
 //! audio.load_null_sink("e2e_out");
 //! sb.set_endpoint(&fake.endpoint());
 //! sb.lt(&["keys", "approve", "paid"]).run().expect_code(0);

@@ -39,11 +39,11 @@ const VIDEO_PROFILE: &str = r#"
 [[profiles]]
 name = "video"
 [[profiles.directions]]
-source = "e2e_in"
-target = "ru"
+input = "e2e_in"
+target_language = "ru"
 key = "paid"
 output = "e2e_out"
-idle_close = 10
+close_after_silence_s = 10
 "#;
 
 /// Common start of run tests: audio server, managed sink `e2e_in`, test sink `e2e_out`,
@@ -60,7 +60,7 @@ fn video_with(sb: &mut Sandbox, script: Script, profile: &str) -> (AudioServer, 
     let key = sb.dummy_key("paid");
     sb.set_env("GEMINI_API_KEY", &key);
     let fake = Fake::start(script.key("paid", &key));
-    sb.lt(&["devices", "add-sink", "e2e_in"])
+    sb.lt(&["devices", "add-speaker", "e2e_in"])
         .run()
         .expect_code(0);
     audio.load_null_sink("e2e_out");

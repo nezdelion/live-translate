@@ -152,7 +152,7 @@ async fn failed_secret_delete_still_removes_the_key_and_readd_never_sees_the_old
 
     let mut readd = add("k", "unused");
     readd.value = None;
-    readd.env = Some("PAID".into());
+    readd.env_var = Some("PAID".into());
     h.engine.add_key(readd).await.unwrap();
     checked(&h).await;
     assert!(!verified(&h).contains(&"old-value".to_owned()));
@@ -200,7 +200,7 @@ async fn endpoint_change_blocks_keys_until_approved() {
     // Hand edit: the stored key and the env-only keys are blocked.
     let edited = h.config_text().unwrap().replace(
         "kind = \"fake\"",
-        "kind = \"fake\"\nendpoint = \"wss://evil.example/ws\"",
+        "kind = \"fake\"\nsession_endpoint = \"wss://evil.example/ws\"",
     );
     std::fs::write(&h.paths.config, edited).unwrap();
     let results = checked(&h).await;
@@ -221,7 +221,7 @@ async fn endpoint_change_blocks_keys_until_approved() {
     let draft = h.engine.export_draft().await.unwrap();
     let text = draft
         .text
-        .replace("endpoint = \"wss://evil.example/ws\"\n", "");
+        .replace("session_endpoint = \"wss://evil.example/ws\"\n", "");
     h.engine.apply_draft(Draft { text, ..draft }).await.unwrap();
     let results = checked(&h).await;
     let stored = &results.iter().find(|(n, _)| n == "stored").unwrap().1;
@@ -233,7 +233,7 @@ async fn key_moved_to_another_provider_does_not_take_its_value() {
     let config = format!("{CONFIG}\n[providers.q]\nkind = \"fake\"\n");
     let h = Harness::new(Some(&config));
     let mut request = add("k", "p-value");
-    request.env = Some("PAID".into());
+    request.env_var = Some("PAID".into());
     h.engine.add_key(request).await.unwrap();
     let edited = h.config_text().unwrap().replacen(
         "[keys.k]\nprovider = \"p\"",
@@ -315,7 +315,7 @@ async fn h07_replacing_an_env_only_key_preserves_endpoint_approval() {
     let draft = h.engine.export_draft().await.unwrap();
     let text = draft.text.replace(
         "kind = \"fake\"",
-        "kind = \"fake\"\nendpoint = \"ws://127.0.0.1:9999/ws\"",
+        "kind = \"fake\"\nsession_endpoint = \"ws://127.0.0.1:9999/ws\"",
     );
     h.engine.apply_draft(Draft { text, ..draft }).await.unwrap();
     checked(&h).await;
@@ -335,13 +335,13 @@ async fn l01_provider_removal_and_profile_errors_are_reported_together_with_sour
     let draft = h.engine.export_draft().await.unwrap();
     let mut config = h.config();
     config.providers.shift_remove("p");
-    config.profiles[0].directions[0].speed = 4.0;
+    config.profiles[0].directions[0].playback_speed = 4.0;
     let text = toml::to_string(&config).unwrap();
     let Err(ApiError::Invalid(errors)) = h.engine.apply_draft(Draft { text, ..draft }).await else {
         panic!("invalid draft must return validation diagnostics");
     };
 
-    let invalid_file = format!("{CONFIG}speed = 4.0\n");
+    let invalid_file = format!("{CONFIG}playback_speed = 4.0\n");
     let line = invalid_file.lines().count();
     std::fs::write(&h.paths.config, invalid_file).unwrap();
     let diagnostic = h.engine.profiles().await.unwrap_err().to_string();
@@ -350,7 +350,7 @@ async fn l01_provider_removal_and_profile_errors_are_reported_together_with_sour
         errors.iter().any(|e| e.path == "providers.p")
             && errors
                 .iter()
-                .any(|e| e.path.split('.').next_back() == Some("speed"))
+                .any(|e| e.path.split('.').next_back() == Some("playback_speed"))
             && diagnostic.contains(&path.to_string())
             && (diagnostic.contains(&format!("line {line}"))
                 || diagnostic.contains(&format!("{path}:{line}"))),
@@ -394,16 +394,19 @@ async fn r23_invalid_speed_reports_its_line_in_inline_and_quoted_toml() {
         (
             "inline profile array",
             format!(
-                "profiles = [{{name = \"video\", directions = [{{source = \"video_in\", target = \"ru\", key = \"paid\", speed = 4.0}}]}}]\n{definitions}"
+                "profiles = [{{name = \"video\", directions = [{{input = \"video_in\", target_language = \"ru\", key = \"paid\", playback_speed = 4.0}}]}}]\n{definitions}"
             ),
         ),
         (
             "inline direction array",
             format!(
-                "{definitions}[[profiles]]\nname = \"video\"\ndirections = [\n    {{source = \"video_in\", target = \"ru\", key = \"paid\", speed = 4.0}},\n]\n"
+                "{definitions}[[profiles]]\nname = \"video\"\ndirections = [\n    {{input = \"video_in\", target_language = \"ru\", key = \"paid\", playback_speed = 4.0}},\n]\n"
             ),
         ),
-        ("quoted speed key", format!("{CONFIG}\"speed\" = 4.0\n")),
+        (
+            "quoted playback_speed key",
+            format!("{CONFIG}\"playback_speed\" = 4.0\n"),
+        ),
     ];
 
     let mut missing = Vec::new();
@@ -412,7 +415,7 @@ async fn r23_invalid_speed_reports_its_line_in_inline_and_quoted_toml() {
         let h = Harness::new(Some(&text));
         let diagnostic = h.engine.profiles().await.unwrap_err().to_string();
         assert!(
-            diagnostic.contains("profiles.video.A.speed"),
+            diagnostic.contains("profiles.video.A.playback_speed"),
             "{form}: {diagnostic}"
         );
         if !diagnostic.contains(&format!("{}:{line}:", h.paths.config.display())) {

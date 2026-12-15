@@ -16,7 +16,7 @@ fn add(name: &str, value: &str) -> AddKey {
         name: name.into(),
         provider: "p".into(),
         tier: Tier::Paid,
-        env: None,
+        env_var: None,
         value: Some(Credential::new(value)),
         replace: false,
     }

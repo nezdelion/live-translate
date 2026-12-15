@@ -253,8 +253,8 @@ impl Sandbox {
     /// unless the edit is saved. Approving keys for it stays with the test: `lt keys approve`.
     pub fn set_endpoint(&self, endpoint: &str) {
         self.edit_config(&format!(
-            "sed -i -e '/^\\[providers.gemini\\]$/,/^\\[/{{/^endpoint = /d}}' \
-             -e 's|^\\[providers.gemini\\]$|&\\nendpoint = \"{endpoint}\"|' \"$1\""
+            "sed -i -e '/^\\[providers.gemini\\]$/,/^\\[/{{/^session_endpoint = /d}}' \
+             -e 's|^\\[providers.gemini\\]$|&\\nsession_endpoint = \"{endpoint}\"|' \"$1\""
         ))
         .expect_code(0);
     }

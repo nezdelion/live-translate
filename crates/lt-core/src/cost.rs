@@ -22,7 +22,8 @@ impl Cost {
 pub fn estimate(usage: Usage, provider: &Provider, tier: Tier) -> Cost {
     let estimate_usd = match tier {
         Tier::Paid => {
-            usage.sent / 60.0 * provider.price_in + usage.received / 60.0 * provider.price_out
+            usage.sent / 60.0 * provider.price_input_per_min
+                + usage.received / 60.0 * provider.price_output_per_min
         }
         Tier::Free => 0.0,
     };

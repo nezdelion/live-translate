@@ -28,8 +28,8 @@ const PROFILE: &str = r#"
 [[profiles]]
 name = "smoke"
 [[profiles.directions]]
-source = "e2e_in"
-target = "ru"
+input = "e2e_in"
+target_language = "ru"
 key = "paid"
 output = "e2e_out"
 "#;
@@ -67,7 +67,7 @@ fn smoke() {
         .expect_code(0);
 
     let audio = AudioServer::start(&sb);
-    sb.lt(&["devices", "add-sink", "e2e_in"])
+    sb.lt(&["devices", "add-speaker", "e2e_in"])
         .run()
         .expect_code(0);
     audio.load_null_sink("e2e_out");

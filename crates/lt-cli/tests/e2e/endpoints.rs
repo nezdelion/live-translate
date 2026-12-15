@@ -22,11 +22,11 @@ const PROFILE: &str = r#"
 [[profiles]]
 name = "outage"
 [[profiles.directions]]
-source = "e2e_src"
-target = "ru"
+input = "e2e_src"
+target_language = "ru"
 key = "paid"
 output = "e2e_out"
-idle_close = 10
+close_after_silence_s = 10
 "#;
 
 /// Test sinks `e2e_src` and `e2e_out` with their module indexes, spare sinks next to them,

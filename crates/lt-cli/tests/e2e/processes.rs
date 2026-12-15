@@ -16,8 +16,8 @@ const CALL_PROFILE: &str = r#"
 [[profiles]]
 name = "call"
 [[profiles.directions]]
-source = "e2e_in"
-target = "en"
+input = "e2e_in"
+target_language = "en"
 key = "paid"
 output = "e2e_out"
 "#;
@@ -253,7 +253,7 @@ fn a_second_add_sink_waits_for_the_first_and_then_also_persists() {
     let nth = shim.count("pw-dump") + 1;
     shim.hold("pw-dump", nth);
     let mut first = sb
-        .lt(&["devices", "add-sink", "first", "--persist"])
+        .lt(&["devices", "add-speaker", "first", "--persist"])
         .spawn();
     shim.wait_held("pw-dump", nth, 10 * SECOND);
     assert_eq!(
@@ -263,7 +263,7 @@ fn a_second_add_sink_waits_for_the_first_and_then_also_persists() {
     );
 
     let mut second = sb
-        .lt(&["devices", "add-sink", "second", "--persist"])
+        .lt(&["devices", "add-speaker", "second", "--persist"])
         .spawn();
     let lock = sb.path(&format!("{}/state.lock", lt_e2e::LEASE_DIR));
     let inode = std::fs::metadata(&lock)

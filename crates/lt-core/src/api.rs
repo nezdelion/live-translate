@@ -28,7 +28,7 @@ pub struct AddKey {
     pub name: String,
     pub provider: String,
     pub tier: Tier,
-    pub env: Option<String>,
+    pub env_var: Option<String>,
     pub value: Option<Credential>,
     pub replace: bool,
 }
@@ -231,7 +231,7 @@ pub struct KeyInfo {
     pub name: String,
     pub provider: String,
     pub tier: Tier,
-    pub env: Option<String>,
+    pub env_var: Option<String>,
     /// Where the value would come from, and its length.
     pub value: Result<(Origin, usize), String>,
     /// Usable with the provider's current endpoints.

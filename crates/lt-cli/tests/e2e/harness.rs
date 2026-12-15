@@ -41,13 +41,13 @@ fn private_audio_server_hosts_lt_devices_and_keeps_persistent_ones() {
         )),
         "{info}"
     );
-    sb.lt(&["devices", "add-sink", "e2e_in"])
+    sb.lt(&["devices", "add-speaker", "e2e_in"])
         .run()
         .expect_code(0);
     sb.lt(&["devices", "add-mic", "e2e_mic"])
         .run()
         .expect_code(0);
-    sb.lt(&["devices", "add-sink", "e2e_keep", "--persist"])
+    sb.lt(&["devices", "add-speaker", "e2e_keep", "--persist"])
         .run()
         .expect_code(0);
     let list = sb.lt(&["devices", "list"]).run();
@@ -78,7 +78,7 @@ fn private_audio_server_hosts_lt_devices_and_keeps_persistent_ones() {
 fn lt_writes_its_files_under_the_test_root() {
     let sb = sandbox();
     let _audio = AudioServer::start(&sb);
-    sb.lt(&["devices", "add-sink", "e2e_in", "--persist"])
+    sb.lt(&["devices", "add-speaker", "e2e_in", "--persist"])
         .run()
         .expect_code(0);
     for (file, expected) in [
@@ -100,7 +100,7 @@ fn a_run_in_another_sandbox_is_not_seen() {
     let run = |sb: &mut Sandbox, audio: &AudioServer| {
         let key = sb.dummy_key("paid");
         sb.set_env("GEMINI_API_KEY", &key);
-        sb.lt(&["devices", "add-sink", "e2e_in"])
+        sb.lt(&["devices", "add-speaker", "e2e_in"])
             .run()
             .expect_code(0);
         audio.load_null_sink("e2e_out");
@@ -218,10 +218,10 @@ fn shim_logs_fails_holds_and_refuses() {
     let audio = AudioServer::start(&sb);
     let shim = sb.shim();
     shim.fail("load-module", 1);
-    sb.lt(&["devices", "add-sink", "e2e_x"])
+    sb.lt(&["devices", "add-speaker", "e2e_x"])
         .run()
         .expect_code(1);
-    sb.lt(&["devices", "add-sink", "e2e_x"])
+    sb.lt(&["devices", "add-speaker", "e2e_x"])
         .run()
         .expect_code(0);
     let loads: Vec<_> = shim

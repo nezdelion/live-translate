@@ -373,7 +373,7 @@ pub(crate) fn endpoints(store: &Store, provider: &Provider) -> Option<Vec<String
 /// Endpoints a key without a binding is approved for: the kind's defaults.
 pub(crate) fn default_endpoints(store: &Store, provider: &Provider) -> Option<Vec<String>> {
     let defaults = Provider {
-        endpoint: None,
+        session_endpoint: None,
         rest_endpoint: None,
         ..provider.clone()
     };
@@ -465,7 +465,7 @@ fn str_field<'a>(fields: &'a [(String, toml::Spanned<TomlNode>)], name: &str) ->
         })
 }
 
-/// Maps logical validation paths (such as `profiles.video.A.speed`) to 1-based TOML line numbers.
+/// Maps logical validation paths (such as `profiles.video.A.playback_speed`) to 1-based TOML line numbers.
 fn index_lines(text: &str) -> HashMap<String, usize> {
     let Ok(TomlNode::Table(root)) = toml::from_str::<TomlNode>(text) else {
         return HashMap::new();
