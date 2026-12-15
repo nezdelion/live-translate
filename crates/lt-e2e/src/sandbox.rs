@@ -96,6 +96,16 @@ impl Sandbox {
     /// and the `pactl` shim. `lt` is the binary under test: `env!("CARGO_BIN_EXE_lt")`.
     pub fn new(lt: &str) -> Sandbox {
         check_namespaces();
+        let base = PathBuf::from(
+            std::env::var("LT_E2E_BASE")
+                .unwrap_or_else(|_| panic!("LT_E2E_BASE is not set: {HINT}")),
+        );
+        Sandbox::outside_namespaces(lt, &base)
+    }
+
+    /// A sandbox under `base` without the namespace check, for the real-key smoke only: it
+    /// needs the network, and nothing removes `base` or kills escaped processes for it.
+    pub fn outside_namespaces(lt: &str, base: &Path) -> Sandbox {
         for tool in TOOLS {
             self::tool(tool);
         }
@@ -103,10 +113,6 @@ impl Sandbox {
         assert!(
             probe.is_file(),
             "LT_E2E_PROBE does not name the lt-e2e-probe binary: {HINT}"
-        );
-        let base = PathBuf::from(
-            std::env::var("LT_E2E_BASE")
-                .unwrap_or_else(|_| panic!("LT_E2E_BASE is not set: {HINT}")),
         );
         let root = base.join(format!("t{}", NEXT_ROOT.fetch_add(1, Ordering::Relaxed)));
         for dir in [

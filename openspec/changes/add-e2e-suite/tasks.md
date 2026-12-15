@@ -16,21 +16,21 @@
 ## 2. Happy-path chain
 
 - [x] 2.1 Fresh install: read-only commands create no `lt` file; `keys check` with no values reports "no value" for `paid`/`free`, exits 1, no connection; with a dummy approved for `wss://192.0.2.1/ws` or a bound non-listening loopback port reports a network error, not "not approved"
-- [ ] 2.2 `chain` test part 1: devices, env key and stored key, provider endpoint to the fake, approvals including dummies for `paid`/`free`, `keys check` all valid with matching values seen by the fake, profiles `video` and `call` through `lt config edit` with a scripted editor; verify outputs and config contents at each step
-- [ ] 2.3 Chain part 2: video run (speed 1.0, idle close 10) per the spec scenario: no session in initial silence, pre-roll, one stream end at the short pause, idle close timing, second session, summary totals against the fake's PCM; `lt run` without a name before the first named run (exit 2, fresh sandbox) and after `video` (starts `video`)
-- [ ] 2.4 Chain part 3: duplex run with A-only, B-only, both and silent phases with different durations for A and B; band checks on outputs and on the fake's per-frame levels; sample counts per steady window; each active output carries its band for the answer length minus tolerance; summary totals per direction against the fake's PCM
-- [ ] 2.5 Chain part 4: ad-hoc run keeps last profile; rename follows; delete all profiles, then `lt run` exits 2; remove keys and devices; config has no devices or profiles, graph has no test devices
+- [x] 2.2 `chain` test part 1: devices, env key and stored key, provider endpoint to the fake, approvals including dummies for `paid`/`free`, `keys check` all valid with matching values seen by the fake, profiles `video` and `call` through `lt config edit` with a scripted editor; verify outputs and config contents at each step
+- [x] 2.3 Chain part 2: video run (speed 1.0, idle close 10) per the spec scenario: no session in initial silence, pre-roll, one stream end at the short pause, idle close timing, second session, summary totals against the fake's PCM; `lt run` without a name before the first named run (exit 2, fresh sandbox) and after `video` (starts `video`)
+- [x] 2.4 Chain part 3: duplex run with A-only, B-only, both and silent phases with different durations for A and B; band checks on outputs and on the fake's per-frame levels; sample counts per steady window; each active output carries its band for the answer length minus tolerance; summary totals per direction against the fake's PCM
+- [x] 2.5 Chain part 4: ad-hoc run keeps last profile; rename follows; delete all profiles, then `lt run` exits 2; remove keys and devices; config has no devices or profiles, graph has no test devices
 - [x] 2.6 Separate test: default idle close 90 s; close at 90 s +/- 2 s after the last loud frame and reopen on sound
 - [x] 2.7 Separate test: base speed with `Burst` at 1.5 and 1.0
 
 ## 3. Repeated commands, conflicts, drafts
 
-- [ ] 3.1 Repeat table (start state, first and second expected results per row): every mutating command (add-sink, add-mic, keys add env/stored, profile create via draft, unchanged draft, persist, approve, set-env, reconcile, rename, remove for devices/keys/profiles) run twice; exit code, output and bytes of config, bindings, persistence file and graph compared per row; stored-key duplicate with open empty stdin exits at once; second `devices remove` exits 1 naming the id, removal of a real orphan tested
+- [x] 3.1 Repeat table (start state, first and second expected results per row): every mutating command (add-sink, add-mic, keys add env/stored, profile create via draft, unchanged draft, persist, approve, set-env, reconcile, rename, remove for devices/keys/profiles) run twice; exit code, output and bytes of config, bindings, persistence file and graph compared per row; stored-key duplicate with open empty stdin exits at once; second `devices remove` exits 1 naming the id, removal of a real orphan tested
 - [x] 3.2 Run the same profile twice in a row; identical translation, new session
 - [x] 3.3 Conflicts: name clashes (foreign endpoint, microphone backing sink), invalid ids/descriptions, same source twice, loops (direct, virtual microphone), a sink monitor named as source, unknown key, unsupported language, out-of-range and NaN numbers, non-loopback `ws://`, draft changing devices; error text, config bytes and graph unchanged
 - [x] 3.4 Drafts: invalid draft (errors, reopen declined, draft deleted), editor closed without saving, stale draft with the editor signalling the test between export and apply (rejected, other change kept, draft inside `TMPDIR`, its profile change applied through a fresh edit), two drafts from one revision (one applies, one stale)
 
-- [ ] 3.5 Fix `lt devices remove <unknown>` per the core `virtual-devices` scenarios "Unknown device" and "Unknown device with --if-exists", and add `--if-exists` to `keys remove` and `profiles delete` (core `api-keys`, `profiles`): red repeat rows first (recorded), then the smallest fix in `lt-cli`/`lt-engine`/`lt-platform` with unit tests; a leftover module of that id is still removed with exit 0; in-use and foreign refusals stay errors with the flag
+- [x] 3.5 Fix `lt devices remove <unknown>` per the core `virtual-devices` scenarios "Unknown device" and "Unknown device with --if-exists", and add `--if-exists` to `keys remove` and `profiles delete` (core `api-keys`, `profiles`): red repeat rows first (recorded), then the smallest fix in `lt-cli`/`lt-engine`/`lt-platform` with unit tests; a leftover module of that id is still removed with exit 0; in-use and foreign refusals stay errors with the flag
 
 ## 4. Keys, endpoints, processes
 
@@ -53,6 +53,6 @@
 
 ## 6. Findings, smoke and wrap-up
 
-- [ ] 6.1 For each defect the suite finds: record the red run, fix with the failing test as regression test, rerun the whole suite; list them in the final report; open behavior questions go to the user first
-- [ ] 6.2 Real-key smoke in `real_smoke.rs` per the design (own target, exact name, probe built first and passed in `LT_E2E_PROBE`, `LT_E2E_REAL_SMOKE=yes`, key variable named by `LT_E2E_REAL_KEY_VAR`, public-domain speech sample); verify it does not connect without the opt-in; reword `add-core-engine` 9.3/9.4 to point at 2.3, 2.4, 2.6 and 2.7 plus this smoke for service compatibility; do not run it without the user's request
-- [ ] 6.3 Final gate: fmt, clippy, `cargo test --workspace`, `scripts/e2e` three times in a row green with no test skipped, `openspec validate add-e2e-suite --strict` without warnings
+- [x] 6.1 For each defect the suite finds: record the red run, fix with the failing test as regression test, rerun the whole suite; list them in the final report; open behavior questions go to the user first
+- [x] 6.2 Real-key smoke in `real_smoke.rs` per the design (own target, exact name, probe built first and passed in `LT_E2E_PROBE`, `LT_E2E_REAL_SMOKE=yes`, key variable named by `LT_E2E_REAL_KEY_VAR`, public-domain speech sample); verify it does not connect without the opt-in; reword `add-core-engine` 9.3/9.4 to point at 2.3, 2.4, 2.6 and 2.7 plus this smoke for service compatibility; do not run it without the user's request
+- [x] 6.3 Final gate: fmt, clippy, `cargo test --workspace`, `scripts/e2e` three times in a row green with no test skipped, `openspec validate add-e2e-suite --strict` without warnings

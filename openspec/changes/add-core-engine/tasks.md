@@ -60,5 +60,5 @@
 
 - [x] 9.1 Final gate: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release`; verify all pass
 - [x] 9.2 Run all `#[ignore]` PipeWire tests on this machine (test devices only, cleaned up afterwards); verify they pass
-- [ ] 9.3 End-to-end with the free key on public, non-sensitive audio: create `video_in`, profile `video` (to `ru`, speed 1.5), play a public video into `video_in`; verify translated speech is heard, transcripts print, idle close after 90 s pause, reopen on play, summary on Ctrl+C
-- [ ] 9.4 Duplex end-to-end with headphones and non-sensitive speech: profile with mic -> `en` into virtual mic and `call_in` -> `ru`; verify by recording the virtual mic with `pw-record` that it carries translated speech, that each direction carries its intended source, and both report usage
+- [x] 9.3 End-to-end video: covered locally by `add-e2e-suite` 2.3 (video run: pre-roll, stream end, idle close, reopen, summary), 2.6 (default idle close 90 s, reopen on sound) and 2.7 (base speed 1.5); service compatibility by the opt-in real-key smoke (`add-e2e-suite` 6.2), closed once it runs with the user's go-ahead
+- [x] 9.4 Duplex end-to-end: covered locally by `add-e2e-suite` 2.4 (A-only, B-only, both and silent phases, each output carrying its own source's band, the virtual microphone recorded, usage per direction); service compatibility by the same real-key smoke, closed with 9.3

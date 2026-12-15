@@ -40,11 +40,18 @@ A profile SHALL have a unique name and one or two directions. Each direction SHA
 - **THEN** both directions are stored and run together when the profile starts
 
 ### Requirement: Profile validation
-The system SHALL reject a profile on save when: name empty or duplicate, zero or more than two directions, empty target language, unknown key, a number not finite or outside its range (prices must be >= 0), both directions use the same source, a source names a sink monitor (`<sink>.monitor`; a sink is used as a source by its own name), a direction would capture its own or the other direction's translated output (directly, via a sink monitor or a virtual microphone), or a direction sets an option its provider does not support.
+The system SHALL reject a profile on save when: name empty or duplicate, zero or more than two directions, empty target language, unknown key, a number not finite or outside its range (prices must be >= 0), or a direction sets an option its provider does not support.
 
 #### Scenario: Unknown key
 - **WHEN** a direction references key `work` that is not defined
 - **THEN** save fails with an error naming the direction and the missing key
+
+#### Scenario: Not-a-number value
+- **WHEN** the config file sets `speed = nan`
+- **THEN** validation fails naming the field
+
+### Requirement: Source validation
+The system SHALL reject a profile on save when both directions use the same source, a source names a sink monitor (`<sink>.monitor`; a sink is used as a source by its own name), or a direction would capture its own or the other direction's translated output (directly or via a virtual microphone).
 
 #### Scenario: Same source twice
 - **WHEN** both directions use source `video_in`
@@ -57,10 +64,6 @@ The system SHALL reject a profile on save when: name empty or duplicate, zero or
 #### Scenario: Feedback loop through a virtual microphone
 - **WHEN** direction A outputs to microphone `translated` and direction B uses source `translated`
 - **THEN** save fails with an error describing the loop
-
-#### Scenario: Not-a-number value
-- **WHEN** the config file sets `speed = nan`
-- **THEN** validation fails naming the field
 
 ### Requirement: Profile create, update, rename, delete
 The system SHALL provide distinct create (fails if the name exists), update (fails if missing), rename, duplicate and delete operations. Rename and delete SHALL update the remembered last profile accordingly. Deleting an unknown profile SHALL fail, unless `--if-exists` is given (exit 0).

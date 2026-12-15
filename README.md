@@ -168,6 +168,17 @@ keyring and a running `lt` are never touched. The temp base is removed when the 
 Running the `e2e` target directly (`cargo test --test e2e -- --ignored`) fails every test
 with a pointer to `scripts/e2e`; plain `cargo test --workspace` skips them.
 
+One opt-in smoke checks protocol compatibility with the real service, outside
+`scripts/e2e` (it needs the network) and only by exact name with `LT_E2E_REAL_SMOKE=yes`; the
+key is read from the variable named by `LT_E2E_REAL_KEY_VAR` and passed only to `lt`. It
+needs `espeak-ng`, which speaks a public-domain sentence into a private audio server:
+
+```sh
+cargo build -p lt-e2e --bin lt-e2e-probe
+LT_E2E_REAL_SMOKE=yes LT_E2E_REAL_KEY_VAR=GEMINI_API_KEY_FREE LT_E2E_PROBE=$PWD/target/debug/lt-e2e-probe \
+  cargo test -p lt-cli --test real_smoke -- --ignored --exact smoke --nocapture
+```
+
 The harness is the dev-only crate `lt-e2e` (see its crate docs); the tests are in
 `crates/lt-cli/tests/e2e`, one module per area, with one example test per kind in `fresh`,
 `repeat`, `runs` and `stops`.

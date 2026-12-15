@@ -58,7 +58,7 @@ Creating a device SHALL fail, creating nothing, when any endpoint name it would 
 - **THEN** creation fails with an error naming `call_play` and nothing is created
 
 ### Requirement: Safe device changes
-Creating a device SHALL either fully succeed (live endpoints, config entry and persistence file consistent) or leave everything as before. Removing a device that fails part-way SHALL leave it listed as "partially removed" until a retry completes the removal. A run SHALL refuse an orphan (a managed endpoint not in the config) as its source or explicit output, naming it and the command that removes it. The system default output is not checked: the run's source is never an orphan, so an orphan sink there cannot feed the run back.
+Creating a device SHALL either fully succeed (live endpoints, config entry and persistence file consistent) or leave everything as before. Removing a device that fails part-way SHALL leave it listed as "partially removed" until a retry completes the removal.
 
 #### Scenario: Partial removal
 - **WHEN** removing a microphone unloads its source but unloading its playback sink fails
@@ -68,13 +68,16 @@ Creating a device SHALL either fully succeed (live endpoints, config entry and p
 - **WHEN** the app starts and finds a managed endpoint on the server that is not in the config
 - **THEN** it is listed as an orphan and can be removed
 
-#### Scenario: Orphan in a run
-- **WHEN** a run uses source `vm` whose device is no longer in the config but whose endpoints are still on the server
-- **THEN** the run fails naming `vm` and `lt devices remove vm`, and nothing is captured or played
-
 #### Scenario: Second part fails
 - **WHEN** the microphone's playback sink is created but creating its source fails
 - **THEN** the playback sink is removed again, the config and persistence file are unchanged, and the error is reported
+
+### Requirement: Orphans in a run
+A run SHALL refuse an orphan (a managed endpoint not in the config) as its source or explicit output, naming it and the command that removes it. The system default output is not checked: the run's source is never an orphan, so an orphan sink there cannot feed the run back.
+
+#### Scenario: Orphan in a run
+- **WHEN** a run uses source `vm` whose device is no longer in the config but whose endpoints are still on the server
+- **THEN** the run fails naming `vm` and `lt devices remove vm`, and nothing is captured or played
 
 ### Requirement: Remove managed devices
 The system SHALL remove a managed device (all its endpoints) on request. It SHALL refuse to remove devices it does not manage, devices referenced by any saved profile (listing those profiles), and devices the active run of this user uses, in any process. Removing an id that is neither a managed device nor a leftover module created by this app SHALL fail naming the id, unless `--if-exists` is given (exit 0, nothing changes); other refusals stay errors.
