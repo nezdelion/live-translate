@@ -473,3 +473,140 @@ fn a_hung_pulse_server_fails_the_call_by_its_deadline() {
     );
     assert!(took < 20 * SECOND, "returned after {took:?}");
 }
+
+#[test]
+#[ignore = "end-to-end: run with scripts/e2e"]
+#[allow(clippy::too_many_lines)]
+fn passthrough_observer_and_shim_verify_hand_loaded_loopback() {
+    let sb = sandbox();
+    let audio = AudioServer::start(&sb);
+    audio.load_null_sink("e2e_src");
+    audio.load_null_sink("e2e_dst");
+    audio.load_null_sink("e2e_wrong");
+
+    // Empty sample fails instead of false success.
+    assert!(
+        audio
+            .check_passthrough_links("e2e_src", &["e2e_src", "e2e_dst"])
+            .unwrap_err()
+            .contains("no passthrough stream")
+    );
+
+    let shim_pactl = |args: &[&str]| {
+        let mut cmd = sb.command(sb.path("shim/pactl"));
+        cmd.args(args);
+        let out = cmd.output().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "shim pactl {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    let props = "live-translate.managed=e2e_src live-translate.role=passthrough node.linger=true node.dont-move=true node.dont-fallback=true state.restore-props=false";
+    let module: u64 = shim_pactl(&[
+        "load-module",
+        "module-loopback",
+        "source=e2e_src.monitor",
+        "sink=e2e_dst",
+        "latency_msec=30",
+        &format!("sink_input_properties=\"{props}\""),
+        &format!("source_output_properties=\"{props}\""),
+    ])
+    .trim()
+    .parse()
+    .unwrap();
+
+    // Shim allows `-f json list sink-inputs|source-outputs|modules`.
+    for kind in ["sink-inputs", "source-outputs", "modules"] {
+        let out = shim_pactl(&["-f", "json", "list", kind]);
+        assert!(out.trim_start().starts_with('['), "{kind}: {out}");
+    }
+
+    let streams = wait_until("hand-loaded loopback linked", 5 * SECOND, || {
+        let s = audio.sample_passthrough_streams("e2e_src");
+        let has_sink = s.iter().any(|x| {
+            x.kind == lt_e2e::StreamKind::SinkInput
+                && x.current_peers.iter().any(|p| p == "e2e_dst")
+        });
+        let has_src = s.iter().any(|x| {
+            x.kind == lt_e2e::StreamKind::SourceOutput
+                && x.current_peers.iter().any(|p| p == "e2e_src")
+        });
+        (has_sink && has_src).then_some(s)
+    });
+    audio
+        .check_passthrough_links("e2e_src", &["e2e_src", "e2e_dst"])
+        .unwrap();
+    let sink_input = streams
+        .iter()
+        .find(|s| s.kind == lt_e2e::StreamKind::SinkInput)
+        .unwrap();
+    assert_eq!(sink_input.owner_module, Some(module));
+    assert!((sink_input.volume.unwrap() - 1.0).abs() < 0.001);
+
+    // Measure 100% reference, then set 0.15 via shim and verify amplitude ratio.
+    let mut rec = audio.record("e2e_dst");
+    rec.wait_linked(5 * SECOND);
+    let wav = sb.path("tmp/tone.wav");
+    Signal::new().tone(440.0, 4.0).write_wav(&wav);
+    let mut player = audio.play("e2e_src", &wav);
+    let play_t = player.wait_linked(5 * SECOND);
+    let ref_from = play_t + Duration::from_millis(500);
+    let ref_to = play_t + Duration::from_millis(1200);
+    let r1 = rec.wait_recorded(ref_from, ref_to, 5 * SECOND);
+    let ref_amp = r1.reference_level(ref_from, ref_to, 440.0).unwrap();
+
+    shim_pactl(&[
+        "set-sink-input-volume",
+        &sink_input.index.to_string(),
+        "0.150000",
+    ]);
+    let changed_t = mono();
+    let check_from = changed_t + Duration::from_millis(400);
+    let check_to = changed_t + Duration::from_millis(1100);
+    let r2 = rec.wait_recorded(check_from, check_to, 5 * SECOND);
+    r2.check_ratio(check_from, check_to, 440.0, ref_amp, 0.15)
+        .unwrap();
+    player.wait(10 * SECOND).expect_code(0);
+    rec.stop();
+
+    let updated = audio.sample_passthrough_streams("e2e_src");
+    let vol = updated
+        .iter()
+        .find(|s| s.kind == lt_e2e::StreamKind::SinkInput)
+        .unwrap()
+        .volume
+        .unwrap();
+    assert!((vol - 0.15).abs() < 0.001, "read-back volume {vol}");
+
+    // Deliberately load a wrong loopback to `e2e_wrong`, then unload it; observer still catches it.
+    let bad_module: u64 = shim_pactl(&[
+        "load-module",
+        "module-loopback",
+        "source=e2e_src.monitor",
+        "sink=e2e_wrong",
+        "latency_msec=30",
+        &format!("sink_input_properties=\"{props}\""),
+        &format!("source_output_properties=\"{props}\""),
+    ])
+    .trim()
+    .parse()
+    .unwrap();
+    wait_until("wrong loopback linked", 5 * SECOND, || {
+        audio
+            .sample_passthrough_streams("e2e_src")
+            .iter()
+            .any(|s| s.current_peers.iter().any(|p| p == "e2e_wrong"))
+            .then_some(())
+    });
+    audio.unload_module(bad_module);
+    let err = audio
+        .check_passthrough_links("e2e_src", &["e2e_src", "e2e_dst"])
+        .unwrap_err();
+    assert!(err.contains("e2e_wrong"), "{err}");
+
+    audio.unload_module(module);
+}

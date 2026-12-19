@@ -117,6 +117,11 @@ impl Tier {
     }
 }
 
+/// Default original-audio volume (linear amplitude) for a virtual speaker while translating.
+pub const DEFAULT_SPEAKER_ORIGINAL_VOLUME: f64 = 0.15;
+/// Default original-audio volume (linear amplitude) for a virtual microphone while translating.
+pub const DEFAULT_MIC_ORIGINAL_VOLUME: f64 = 0.0;
+
 /// A virtual device managed by this app.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -126,6 +131,12 @@ pub struct Device {
     pub description: String,
     #[serde(default)]
     pub persist: bool,
+    /// Target endpoint for audio passthrough (a sink for a speaker, a source for a microphone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passthrough: Option<String>,
+    /// Linear amplitude (0.0-1.0) of the original audio while translating.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_volume: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +148,16 @@ pub enum DeviceKind {
     Mic,
 }
 
+impl DeviceKind {
+    /// Default original-audio volume (linear amplitude) for this device kind.
+    pub fn default_original_volume(self) -> f64 {
+        match self {
+            DeviceKind::Speaker => DEFAULT_SPEAKER_ORIGINAL_VOLUME,
+            DeviceKind::Mic => DEFAULT_MIC_ORIGINAL_VOLUME,
+        }
+    }
+}
+
 impl Device {
     /// Endpoint names this device creates on the audio server.
     pub fn endpoint_names(&self) -> Vec<String> {
@@ -144,6 +165,12 @@ impl Device {
             DeviceKind::Speaker => vec![self.id.clone()],
             DeviceKind::Mic => vec![mic_play_sink(&self.id), self.id.clone()],
         }
+    }
+
+    /// Configured `original_volume`, or the default for this device's kind.
+    pub fn effective_original_volume(&self) -> f64 {
+        self.original_volume
+            .unwrap_or_else(|| self.kind.default_original_volume())
     }
 }
 
@@ -427,7 +454,56 @@ key = "free"
             kind: DeviceKind::Mic,
             description: "Mic".into(),
             persist: false,
+            passthrough: None,
+            original_volume: None,
         };
         assert_eq!(mic.endpoint_names(), ["translated_play", "translated"]);
+    }
+
+    #[test]
+    fn passthrough_defaults_round_trip_and_unknown_field() {
+        // Old TOML without passthrough fields loads unchanged.
+        let old: Config = toml::from_str(FULL).unwrap();
+        assert_eq!(old.devices[0].passthrough, None);
+        assert_eq!(old.devices[0].original_volume, None);
+        assert_eq!(old.devices[0].effective_original_volume(), 0.15);
+        assert_eq!(old.devices[1].effective_original_volume(), 0.0);
+
+        // Round trip with both device kinds.
+        let with_pt = r#"
+[[devices]]
+id = "lt_listen"
+kind = "speaker"
+description = "Listen"
+passthrough = "alsa_output.usb-headset"
+
+[[devices]]
+id = "lt_speak"
+kind = "mic"
+description = "Speak"
+passthrough = "alsa_input.usb"
+original_volume = 0.05
+"#;
+        let parsed: Config = toml::from_str(with_pt).unwrap();
+        assert_eq!(
+            parsed.devices[0].passthrough.as_deref(),
+            Some("alsa_output.usb-headset")
+        );
+        assert_eq!(parsed.devices[0].original_volume, None);
+        assert_eq!(parsed.devices[0].effective_original_volume(), 0.15);
+        assert_eq!(
+            parsed.devices[1].passthrough.as_deref(),
+            Some("alsa_input.usb")
+        );
+        assert_eq!(parsed.devices[1].original_volume, Some(0.05));
+        assert_eq!(parsed.devices[1].effective_original_volume(), 0.05);
+        let serialized = toml::to_string(&parsed).unwrap();
+        assert_eq!(toml::from_str::<Config>(&serialized).unwrap(), parsed);
+
+        // Misspelled passthrough field is rejected with line number.
+        let bad = "[[devices]]\nid = \"d\"\nkind = \"speaker\"\ndescription = \"D\"\npasthrough = \"H\"\n";
+        let err = toml::from_str::<Config>(bad).unwrap_err().to_string();
+        assert!(err.contains("unknown field `pasthrough`"), "{err}");
+        assert!(err.contains("line 5"), "{err}");
     }
 }

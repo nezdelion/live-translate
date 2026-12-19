@@ -1,7 +1,7 @@
 //! The engine actor: owns the run, answers status and stop at once, and leaves every slow
 //! step (start, teardown) to spawned tasks that report back tagged with their run id.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,10 +34,12 @@ pub(crate) enum Command {
     Shutdown(Reply<ShutdownReport>),
     /// Profile of this engine's run, if a named profile runs.
     Running(Reply<Option<String>>),
-    /// The config changed; `renamed` is (old, new) profile name.
+    /// The config changed; `renamed` is (old, new) profile name and `recreated` lists devices
+    /// whose passthrough loopbacks were newly created or replaced on the server.
     Changed {
         after: Box<Config>,
         renamed: Option<(String, String)>,
+        recreated: Vec<String>,
     },
 }
 
@@ -45,6 +47,13 @@ enum Internal {
     Preparing(RunId, Box<RunStatus>, oneshot::Sender<()>),
     Started(RunId, Box<Result<PreparedRun, ApiError>>),
     TornDown(RunId, Vec<String>),
+    ApplierShutDown(Vec<String>),
+}
+
+struct QueuedChange {
+    after: Config,
+    renamed: Option<(String, String)>,
+    recreated: Vec<String>,
 }
 
 struct Starting {
@@ -53,7 +62,7 @@ struct Starting {
     reply: StartReply,
     preparing: Option<RunStatus>,
     /// Config edits committed while this start was in flight, in order.
-    changed: Vec<(Config, Option<(String, String)>)>,
+    changed: Vec<QueuedChange>,
 }
 
 enum State {
@@ -66,6 +75,8 @@ enum State {
 struct ShutdownState {
     replies: Vec<Reply<ShutdownReport>>,
     end: Option<RunEnd>,
+    deadline: time::Instant,
+    applier_started: bool,
 }
 
 pub(crate) struct Actor {
@@ -109,17 +120,28 @@ impl Actor {
     async fn run(mut self) {
         let mut usage = time::interval(USAGE_EVERY);
         usage.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+        let mut commands_open = true;
         loop {
             tokio::select! {
                 // Commands first: a config change committed during startup must be seen
                 // before the prepared run it supersedes is accepted.
                 biased;
-                command = self.commands.recv() => {
-                    // Every handle gone: stop like a shutdown nobody waits for.
-                    let command = command.unwrap_or_else(|| Command::Shutdown(oneshot::channel().0));
-                    self.command(command);
+                command = self.commands.recv(), if commands_open => {
+                    if let Some(command) = command {
+                        self.command(command);
+                    } else {
+                        commands_open = false;
+                        // Every handle gone: stop like a shutdown nobody waits for.
+                        if self.shutdown.is_none() {
+                            self.command(Command::Shutdown(oneshot::channel().0));
+                        }
+                    }
                 }
-                Some(internal) = self.internal_rx.recv() => self.internal(internal),
+                Some(internal) = self.internal_rx.recv() => {
+                    if self.internal(internal) {
+                        return;
+                    }
+                }
                 Some(note) = self.notes_rx.recv() => match note {
                     Note::Fatal { run_id, direction, key, error } => {
                         if matches!(&self.state, State::Running(run) if run.id == run_id) {
@@ -144,28 +166,69 @@ impl Actor {
                             if let Err(e) = run.lease.update(&info) {
                                 tracing::warn!("updating run lease after route change: {e}");
                             }
+                            *self.ctx.active_routing.lock().expect("active routing") =
+                                Some(run.active_routing());
+                            run.check_default_routes(&self.ctx.events);
+                            sync_passthrough(&self.ctx, run, None, Vec::new());
+                        }
+                    }
+                    Note::PassthroughChanged { run_id } => {
+                        if let State::Running(run) = &self.state
+                            && run.id == run_id
+                        {
+                            sync_passthrough(&self.ctx, run, None, Vec::new());
                         }
                     }
                 },
                 _ = usage.tick() => self.usage_update(),
             }
-            if self.shutdown.is_some() && matches!(self.state, State::Idle) {
-                let shutdown = self.shutdown.take().expect("shutdown");
-                let report = ShutdownReport {
-                    end: shutdown.end,
-                    abandoned: std::mem::take(&mut self.abandoned),
-                };
-                *self.ctx.shutdown_report.lock().expect("shutdown report") = Some(report.clone());
-                for reply in shutdown.replies {
-                    // The caller may have stopped waiting.
+            if let Some(shutdown) = &mut self.shutdown
+                && matches!(self.state, State::Idle)
+                && !shutdown.applier_started
+            {
+                shutdown.applier_started = true;
+                let rx = self.ctx.applier.shutdown(shutdown.deadline);
+                let internal = self.internal.clone();
+                tokio::spawn(async move {
+                    let unrestored = rx.await.unwrap_or_default();
+                    let _ = internal.send(Internal::ApplierShutDown(unrestored));
+                });
+            }
+        }
+    }
+
+    fn finish_shutdown(&mut self, unrestored: Vec<String>) {
+        self.abandoned.extend(unrestored);
+        let Some(shutdown) = self.shutdown.take() else {
+            return;
+        };
+        let report = ShutdownReport {
+            end: shutdown.end,
+            abandoned: std::mem::take(&mut self.abandoned),
+        };
+        *self.ctx.shutdown_report.lock().expect("shutdown report") = Some(report.clone());
+        for reply in shutdown.replies {
+            // The caller may have stopped waiting.
+            let _ = reply.send(report.clone());
+        }
+        while let Ok(command) = self.commands.try_recv() {
+            match command {
+                Command::Shutdown(reply) => {
                     let _ = reply.send(report.clone());
                 }
-                while let Ok(command) = self.commands.try_recv() {
-                    if let Command::Shutdown(reply) = command {
-                        let _ = reply.send(report.clone());
-                    }
+                Command::Status(reply) => {
+                    let _ = reply.send(self.status());
                 }
-                return;
+                Command::Stop(reply) => {
+                    let _ = reply.send(None);
+                }
+                Command::Running(reply) => {
+                    let _ = reply.send(None);
+                }
+                Command::Start(_, reply) => {
+                    let _ = reply.send(Err(ApiError::Failed("the engine is shutting down".into())));
+                }
+                Command::Changed { .. } => {}
             }
         }
     }
@@ -196,11 +259,14 @@ impl Actor {
                 if let Some(shutdown) = &mut self.shutdown {
                     shutdown.replies.push(reply);
                 } else {
+                    let deadline = time::Instant::now() + TEARDOWN;
                     self.cancel_queue();
-                    let end = self.halt(Outcome::Stopped);
+                    let end = self.halt_until(Outcome::Stopped, deadline);
                     self.shutdown = Some(ShutdownState {
                         replies: vec![reply],
                         end,
+                        deadline,
+                        applier_started: false,
                     });
                 }
             }
@@ -210,7 +276,11 @@ impl Actor {
                     _ => None,
                 });
             }
-            Command::Changed { after, renamed } => self.changed(*after, renamed),
+            Command::Changed {
+                after,
+                renamed,
+                recreated,
+            } => self.changed(*after, renamed, recreated),
         }
     }
 
@@ -259,7 +329,7 @@ impl Actor {
         }));
     }
 
-    fn internal(&mut self, internal: Internal) {
+    fn internal(&mut self, internal: Internal) -> bool {
         match internal {
             Internal::Preparing(id, status, ack) => {
                 if let State::Starting(starting) = &mut self.state
@@ -278,11 +348,15 @@ impl Actor {
                     starting.preparing = Some(*status);
                 }
                 let _ = ack.send(());
+                false
             }
-            Internal::Started(id, result) => self.started(id, *result),
+            Internal::Started(id, result) => {
+                self.started(id, *result);
+                false
+            }
             Internal::TornDown(id, abandoned) => {
                 if !matches!(self.state, State::TearingDown(current) if current == id) {
-                    return;
+                    return false;
                 }
                 self.state = State::Idle;
                 if !abandoned.is_empty() {
@@ -297,6 +371,11 @@ impl Actor {
                 }
                 self.abandoned.extend(abandoned);
                 self.next();
+                false
+            }
+            Internal::ApplierShutDown(unrestored) => {
+                self.finish_shutdown(unrestored);
+                true
             }
         }
     }
@@ -316,7 +395,14 @@ impl Actor {
         match result {
             Ok(mut prepared) => {
                 let mut restart = false;
-                for (after, renamed) in changed {
+                let mut target_changed = false;
+                let mut recreated = Vec::new();
+                for QueuedChange {
+                    after,
+                    renamed,
+                    recreated: rec,
+                } in changed
+                {
                     if let Some((old, new)) = renamed
                         && prepared.profile.as_deref() == Some(old.as_str())
                     {
@@ -331,6 +417,10 @@ impl Actor {
                     if affects(prepared.profile.as_deref(), &prepared.config, &dirs, &after) {
                         restart = true;
                     } else {
+                        if passthrough_targets_differ(&prepared.config, &after) {
+                            target_changed = true;
+                        }
+                        recreated.extend(rec);
                         prepared.config = after;
                     }
                 }
@@ -350,6 +440,13 @@ impl Actor {
                         },
                     );
                     let run = prepared.spawn();
+                    if target_changed {
+                        run.refresh_avoid();
+                        run.check_default_routes(&self.ctx.events);
+                    }
+                    *self.ctx.active_routing.lock().expect("active routing") =
+                        Some(run.active_routing());
+                    sync_passthrough(&self.ctx, &run, None, recreated);
                     self.state = State::Running(Box::new(run));
                     if let Some(name) = profile {
                         self.remember(id, name);
@@ -412,6 +509,10 @@ impl Actor {
     /// Ends the current run at once: no more sending, output silent, usage sealed; teardown
     /// continues in the background and keeps the lease until it is done.
     fn halt(&mut self, outcome: Outcome) -> Option<RunEnd> {
+        self.halt_until(outcome, time::Instant::now() + TEARDOWN)
+    }
+
+    fn halt_until(&mut self, outcome: Outcome, deadline: time::Instant) -> Option<RunEnd> {
         match std::mem::replace(&mut self.state, State::Idle) {
             State::Running(run) => {
                 let usage = Self::usage(&run, true);
@@ -443,13 +544,21 @@ impl Actor {
                     pub_guard.publish_terminal(run.id, end.clone());
                 });
                 self.last_outcome = Some(end.clone());
+                *self.ctx.active_routing.lock().expect("active routing") = None;
+                self.ctx
+                    .applier
+                    .set_targets(None, HashMap::new(), Vec::new(), Vec::new());
                 self.state = State::TearingDown(run.id);
-                self.teardown(*run);
+                self.teardown(*run, deadline);
                 Some(end)
             }
             State::Starting(starting) => {
                 // Dropping the start task releases whatever it had taken.
                 starting.task.abort();
+                *self.ctx.active_routing.lock().expect("active routing") = None;
+                self.ctx
+                    .applier
+                    .set_targets(None, HashMap::new(), Vec::new(), Vec::new());
                 if let Some(reply) = starting.reply {
                     let _ = reply.send(Err(ApiError::Failed("stopped before it started".into())));
                 }
@@ -462,7 +571,7 @@ impl Actor {
         }
     }
 
-    fn teardown(&self, run: Run) {
+    fn teardown(&self, run: Run, deadline: time::Instant) {
         let internal = self.internal.clone();
         tokio::spawn(async move {
             let Run {
@@ -474,7 +583,6 @@ impl Actor {
             } = run;
             // Receivers may be gone already.
             let _ = cancel.send(true);
-            let deadline = time::Instant::now() + TEARDOWN;
             let mut abandoned = Vec::new();
             for d in &mut directions {
                 if time::timeout_at(deadline, &mut d.task).await.is_err() {
@@ -547,10 +655,19 @@ impl Actor {
     }
 
     /// Applies a config change to the running profile: rename follows, prices recompute,
-    /// anything else it uses restarts it.
-    fn changed(&mut self, after: Config, renamed: Option<(String, String)>) {
+    /// live passthrough changes update routing/applier, anything else it uses restarts it.
+    fn changed(
+        &mut self,
+        after: Config,
+        renamed: Option<(String, String)>,
+        recreated: Vec<String>,
+    ) {
         if let State::Starting(starting) = &mut self.state {
-            starting.changed.push((after, renamed));
+            starting.changed.push(QueuedChange {
+                after,
+                renamed,
+                recreated,
+            });
             return;
         }
         let State::Running(run) = &mut self.state else {
@@ -572,10 +689,52 @@ impl Actor {
             let request = run.request();
             self.halt(Outcome::Stopped);
             self.queue.push_front((request, None));
-        } else {
-            run.config = after;
+            return;
+        }
+        let target_changed = passthrough_targets_differ(&run.config, &after);
+        let volume_changed = passthrough_volume_changed(&run.config, &after);
+        run.config = after;
+        if target_changed {
+            run.refresh_avoid();
+            run.check_default_routes(&self.ctx.events);
+        }
+        if target_changed || volume_changed.is_some() || !recreated.is_empty() {
+            sync_passthrough(&self.ctx, run, volume_changed.as_deref(), recreated);
         }
     }
+}
+
+/// Pushes the active run's effective passthrough targets to the applier.
+fn sync_passthrough(ctx: &Ctx, run: &Run, user_changed: Option<&str>, invalidated: Vec<String>) {
+    let managed: Vec<String> = run
+        .config
+        .devices
+        .iter()
+        .filter(|d| d.passthrough.is_some())
+        .map(|d| d.id.clone())
+        .collect();
+    let targets = run.passthrough_targets(user_changed);
+    ctx.applier
+        .set_targets(Some(run.id), targets, managed, invalidated);
+}
+
+fn passthrough_targets_differ(before: &Config, after: &Config) -> bool {
+    before.devices.len() != after.devices.len()
+        || before.devices.iter().any(|b| {
+            after
+                .device(&b.id)
+                .is_none_or(|a| a.passthrough != b.passthrough)
+        })
+        || after.devices.iter().any(|a| before.device(&a.id).is_none())
+}
+
+fn passthrough_volume_changed(before: &Config, after: &Config) -> Option<String> {
+    after.devices.iter().find_map(|a| {
+        let b = before.device(&a.id)?;
+        ((b.effective_original_volume() - a.effective_original_volume()).abs()
+            > crate::passthrough::VOLUME_TOLERANCE)
+            .then(|| a.id.clone())
+    })
 }
 
 /// Whether `after` changes what the run uses, other than prices.

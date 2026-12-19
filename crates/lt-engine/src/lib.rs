@@ -6,6 +6,7 @@ mod catalog;
 mod devices;
 mod direction;
 mod keys;
+mod passthrough;
 mod run;
 mod store;
 
@@ -23,11 +24,15 @@ use lt_core::api::{
     ProviderInfo, RunEnd, RunId, Settings, ShutdownReport, StartRequest, Status,
 };
 use lt_core::config::{Config, Device, Profile};
-use lt_core::ports::{AudioBackend, DeviceBackend, HostServices, SecretStore, SpeechOutputFactory};
+use lt_core::ports::{
+    AudioBackend, DeviceBackend, HostServices, PassthroughControl, SecretStore, SpeechOutputFactory,
+};
 use lt_core::provider::{ProviderRegistry, TargetLanguages, Voice};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::actor::{Actor, Command};
+use crate::passthrough::PassthroughApplier;
+use crate::run::ActiveRouting;
 use crate::store::{Store, failed};
 
 /// Events kept for slow subscribers before they lag.
@@ -38,6 +43,7 @@ pub struct Deps {
     pub audio: Arc<dyn AudioBackend>,
     pub outputs: Arc<dyn SpeechOutputFactory>,
     pub devices: Arc<dyn DeviceBackend>,
+    pub passthrough: Arc<dyn PassthroughControl>,
     pub host: Arc<dyn HostServices>,
     pub secrets: Arc<dyn SecretStore>,
     pub kinds: ProviderRegistry,
@@ -121,6 +127,12 @@ pub(crate) struct Ctx {
     pub audio: Arc<dyn AudioBackend>,
     pub outputs: Arc<dyn SpeechOutputFactory>,
     pub devices: Arc<dyn DeviceBackend>,
+    pub passthrough: Arc<dyn PassthroughControl>,
+    pub applier: PassthroughApplier,
+    /// Weak channel to the actor so committed config edits publish in lock order.
+    pub commands: mpsc::WeakUnboundedSender<Command>,
+    /// Active run's directions and resolved default route, for live feedback checks.
+    pub active_routing: Mutex<Option<ActiveRouting>>,
     pub voices: Mutex<VoiceCache>,
     /// Bumped on every voice cache invalidation so in-flight lookups cannot repopulate stale entries.
     pub voices_gen: AtomicU64,
@@ -129,6 +141,23 @@ pub(crate) struct Ctx {
     /// Retained shutdown report so callers racing actor exit still receive it.
     pub shutdown_report: Mutex<Option<ShutdownReport>>,
     pub events: Arc<Publisher>,
+}
+
+impl Ctx {
+    pub(crate) fn notify_changed(
+        &self,
+        after: Config,
+        renamed: Option<(String, String)>,
+        recreated: Vec<String>,
+    ) {
+        if let Some(tx) = self.commands.upgrade() {
+            let _ = tx.send(Command::Changed {
+                after: Box::new(after),
+                renamed,
+                recreated,
+            });
+        }
+    }
 }
 
 /// Runs an async adapter call from blocking engine code.
@@ -160,6 +189,16 @@ pub struct EngineHandle {
 /// Starts an engine on the current tokio runtime. Touches no file or device until asked.
 pub fn start(deps: Deps) -> EngineHandle {
     let (tx, _) = broadcast::channel(EVENT_BUFFER);
+    let events = Arc::new(Publisher {
+        tx,
+        state: Mutex::new(PublishState {
+            seq: 0,
+            retired: HashSet::new(),
+        }),
+    });
+    let applier =
+        PassthroughApplier::spawn(deps.passthrough.clone(), deps.host.clone(), events.clone());
+    let (commands, rx) = mpsc::unbounded_channel();
     let ctx = Arc::new(Ctx {
         store: Store {
             host: deps.host,
@@ -170,19 +209,16 @@ pub fn start(deps: Deps) -> EngineHandle {
         audio: deps.audio,
         outputs: deps.outputs,
         devices: deps.devices,
+        passthrough: deps.passthrough,
+        applier,
+        commands: commands.downgrade(),
+        active_routing: Mutex::new(None),
         voices: Mutex::new(HashMap::new()),
         voices_gen: AtomicU64::new(0),
         remember: Mutex::new(None),
         shutdown_report: Mutex::new(None),
-        events: Arc::new(Publisher {
-            tx,
-            state: Mutex::new(PublishState {
-                seq: 0,
-                retired: HashSet::new(),
-            }),
-        }),
+        events,
     });
-    let (commands, rx) = mpsc::unbounded_channel();
     Actor::spawn(ctx.clone(), rx);
     EngineHandle { commands, ctx }
 }
@@ -191,17 +227,19 @@ fn gone() -> ApiError {
     failed("the engine has shut down")
 }
 
-/// Changes profiles or settings under the state lock; returns the saved config.
+/// Changes profiles or settings under the state lock and publishes the new config before
+/// releasing the lock.
 fn mutate(
     ctx: &Ctx,
     change: impl FnOnce(&mut Config) -> Result<(), ApiError>,
-) -> Result<Config, ApiError> {
+) -> Result<(), ApiError> {
     let tx = ctx.store.begin()?;
     let before = tx.config()?;
     let mut after = before.clone();
     change(&mut after)?;
     tx.save(&before, &after)?;
-    Ok(after)
+    ctx.notify_changed(after, None, Vec::new());
+    Ok(())
 }
 
 fn profile_mut<'c>(config: &'c mut Config, name: &str) -> Result<&'c mut Profile, ApiError> {
@@ -228,21 +266,6 @@ impl EngineHandle {
         tokio::task::spawn_blocking(move || f(&ctx))
             .await
             .map_err(|e| failed(e.to_string()))?
-    }
-
-    /// Like [`Self::op`] for config changes; a running profile follows the change.
-    async fn change<T: Send + 'static>(
-        &self,
-        renamed: Option<(String, String)>,
-        f: impl FnOnce(&Ctx) -> Result<(T, Config), ApiError> + Send + 'static,
-    ) -> Result<T, ApiError> {
-        let (value, after) = self.op(f).await?;
-        // A gone actor has no run to update.
-        let _ = self.commands.send(Command::Changed {
-            after: Box::new(after),
-            renamed,
-        });
-        Ok(value)
     }
 
     // ------------------------------------------------------------ runs
@@ -313,6 +336,43 @@ impl EngineHandle {
         self.op(devices::reconcile).await
     }
 
+    /// Sets or updates a device's passthrough target and/or `original_volume` (`None` keeps the
+    /// current value) without restarting a running profile. Returns warnings (e.g. different
+    /// fallback microphone).
+    pub async fn set_passthrough(
+        &self,
+        id: &str,
+        target: Option<String>,
+        original_volume: Option<f64>,
+    ) -> Result<Vec<String>, ApiError> {
+        let id = id.to_owned();
+        self.op(move |ctx| {
+            devices::edit_passthrough(
+                ctx,
+                &id,
+                devices::PassthroughEdit::Set {
+                    target: target.as_deref(),
+                    original_volume,
+                },
+            )
+        })
+        .await
+    }
+
+    /// Disables passthrough on device `id` without restarting a running profile.
+    pub async fn remove_passthrough(&self, id: &str) -> Result<(), ApiError> {
+        let id = id.to_owned();
+        self.op(move |ctx| devices::edit_passthrough(ctx, &id, devices::PassthroughEdit::Remove))
+            .await
+            .map(drop)
+    }
+
+    /// Restores every managed passthrough stream to 100% under the state lock when no run is
+    /// active. Intended for `lt run` before starting and the tray app at start.
+    pub async fn restore_passthrough(&self) -> Result<(), ApiError> {
+        self.op(devices::restore_passthrough).await
+    }
+
     // ------------------------------------------------------------ providers
 
     pub async fn providers(&self) -> Result<Vec<ProviderInfo>, ApiError> {
@@ -344,7 +404,7 @@ impl EngineHandle {
 
     /// Adds or replaces a key; returns warnings.
     pub async fn add_key(&self, request: AddKey) -> Result<Vec<String>, ApiError> {
-        self.change(None, move |ctx| keys::add(ctx, &request)).await
+        self.op(move |ctx| keys::add(ctx, &request)).await
     }
 
     pub async fn set_key_env(
@@ -353,8 +413,7 @@ impl EngineHandle {
         env: Option<String>,
     ) -> Result<Vec<String>, ApiError> {
         let name = name.to_owned();
-        self.change(None, move |ctx| keys::set_env(ctx, &name, env))
-            .await
+        self.op(move |ctx| keys::set_env(ctx, &name, env)).await
     }
 
     /// Approves a key for its provider's current endpoints.
@@ -366,11 +425,16 @@ impl EngineHandle {
     /// Removes a key; returns warnings (for example a value not yet deleted).
     pub async fn remove_key(&self, name: &str) -> Result<Vec<String>, ApiError> {
         let name = name.to_owned();
-        self.change(None, move |ctx| keys::remove(ctx, &name)).await
+        self.op(move |ctx| keys::remove(ctx, &name)).await
     }
 
     pub async fn check_keys(&self) -> Result<KeyReport, ApiError> {
         self.op(keys::check).await
+    }
+
+    pub async fn check_key(&self, name: &str) -> Result<KeyReport, ApiError> {
+        let name = name.to_owned();
+        self.op(move |ctx| keys::check_one(ctx, &name)).await
     }
 
     // ------------------------------------------------------------ profiles and settings
@@ -380,36 +444,33 @@ impl EngineHandle {
     }
 
     pub async fn create_profile(&self, profile: Profile) -> Result<(), ApiError> {
-        self.change(None, move |ctx| {
-            let after = mutate(ctx, |c| {
+        self.op(move |ctx| {
+            mutate(ctx, |c| {
                 if c.profiles.iter().any(|p| p.name == profile.name) {
                     return Err(failed(format!("profile `{}` already exists", profile.name)));
                 }
                 c.profiles.push(profile);
                 Ok(())
-            })?;
-            Ok(((), after))
+            })
         })
         .await
     }
 
     /// Saves changes to an existing profile; a running profile restarts with them.
     pub async fn update_profile(&self, profile: Profile) -> Result<(), ApiError> {
-        self.change(None, move |ctx| {
-            let after = mutate(ctx, |c| {
+        self.op(move |ctx| {
+            mutate(ctx, |c| {
                 let name = profile.name.clone();
                 *profile_mut(c, &name)? = profile;
                 Ok(())
-            })?;
-            Ok(((), after))
+            })
         })
         .await
     }
 
     pub async fn rename_profile(&self, old: &str, new: &str) -> Result<(), ApiError> {
         let (old, new) = (old.to_owned(), new.to_owned());
-        let renamed = Some((old.clone(), new.clone()));
-        self.change(renamed, move |ctx| {
+        self.op(move |ctx| {
             let tx = ctx.store.begin()?;
             let before = tx.config()?;
             let mut after = before.clone();
@@ -427,15 +488,16 @@ impl EngineHandle {
             {
                 pending.clone_from(&new);
             }
-            Ok(((), after))
+            ctx.notify_changed(after, Some((old, new)), Vec::new());
+            Ok(())
         })
         .await
     }
 
     pub async fn duplicate_profile(&self, name: &str, copy: &str) -> Result<(), ApiError> {
         let (name, copy) = (name.to_owned(), copy.to_owned());
-        self.change(None, move |ctx| {
-            let after = mutate(ctx, |c| {
+        self.op(move |ctx| {
+            mutate(ctx, |c| {
                 if c.profiles.iter().any(|p| p.name == copy) {
                     return Err(failed(format!("profile `{copy}` already exists")));
                 }
@@ -443,8 +505,7 @@ impl EngineHandle {
                 duplicate.name = copy;
                 c.profiles.push(duplicate);
                 Ok(())
-            })?;
-            Ok(((), after))
+            })
         })
         .await
     }
@@ -455,7 +516,7 @@ impl EngineHandle {
             self.stop().await;
         }
         let name = name.to_owned();
-        self.change(None, move |ctx| {
+        self.op(move |ctx| {
             let tx = ctx.store.begin()?;
             let before = tx.config()?;
             let mut after = before.clone();
@@ -471,7 +532,8 @@ impl EngineHandle {
             {
                 *remember = None;
             }
-            Ok(((), after))
+            ctx.notify_changed(after, None, Vec::new());
+            Ok(())
         })
         .await
     }
@@ -491,7 +553,6 @@ impl EngineHandle {
                 c.auto_start = settings.auto_start;
                 Ok(())
             })
-            .map(drop)
         })
         .await
     }
@@ -505,10 +566,12 @@ impl EngineHandle {
 
     /// Replaces the whole config, if it is still at the draft's revision.
     pub async fn apply_draft(&self, draft: Draft) -> Result<(), ApiError> {
-        self.change(None, move |ctx| {
-            let after = ctx.store.begin()?.apply(&draft)?;
+        self.op(move |ctx| {
+            let tx = ctx.store.begin()?;
+            let after = tx.apply(&draft)?;
             catalog::invalidate_voices(ctx, &after);
-            Ok(((), after))
+            ctx.notify_changed(after, None, Vec::new());
+            Ok(())
         })
         .await
     }

@@ -67,6 +67,7 @@ async fn finish(engine: &EngineHandle, console: &mut dyn Console, end: Option<Ru
 }
 
 pub async fn run(engine: &EngineHandle, console: &mut dyn Console, args: RunArgs) -> u8 {
+    let _ = engine.restore_passthrough().await;
     let mut events = engine.subscribe();
     let mut interrupted = console.interrupted();
     let prior_outcome = engine.status().await.last_outcome.map(|end| end.run_id);
@@ -167,7 +168,10 @@ fn print(console: &mut dyn Console, kind: EventKind) {
             Some(d) => format!("[{at}] {d} warning: {message}"),
             None => format!("[{at}] warning: {message}"),
         }),
-        EventKind::Error { .. } | EventKind::TurnEnd { .. } | EventKind::Usage { .. } => {}
+        EventKind::Error { .. }
+        | EventKind::TurnEnd { .. }
+        | EventKind::Usage { .. }
+        | EventKind::Passthrough { .. } => {}
         EventKind::RunEnded(_) => unreachable!("handled by the caller"),
     }
 }

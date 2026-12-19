@@ -81,6 +81,15 @@ enum DevicesCommand {
     AddMic(AddDevice),
     /// Keeps a device across audio server restarts, or not.
     Persist { id: String, state: OnOff },
+    /// Routes original audio of a virtual device to a sink or from a source by name, or turns it off.
+    Passthrough {
+        id: String,
+        /// Target sink or source name (waits if absent), or `off` to disable passthrough.
+        target: String,
+        /// Original volume while translating, as a percent of amplitude (0-100).
+        #[arg(long)]
+        volume: Option<f64>,
+    },
     /// Removes a device (or an orphaned endpoint left by an earlier run).
     Remove {
         id: String,
@@ -159,8 +168,8 @@ enum KeysCommand {
         #[arg(long)]
         if_exists: bool,
     },
-    /// Verifies every key with its provider (nothing is billed).
-    Check,
+    /// Verifies one key (or every key when omitted) with its provider (nothing is billed).
+    Check { name: Option<String> },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -313,6 +322,8 @@ async fn devices(engine: &EngineHandle, console: &mut dyn Console, command: Devi
         id: args.id,
         kind,
         persist: args.persist,
+        passthrough: None,
+        original_volume: None,
     };
     match command {
         DevicesCommand::List => match engine.devices().await {
@@ -333,6 +344,28 @@ async fn devices(engine: &EngineHandle, console: &mut dyn Console, command: Devi
             console,
             engine.persist_device(&id, matches!(state, OnOff::On)).await,
         ),
+        DevicesCommand::Passthrough { id, target, volume } => {
+            if target == "off" {
+                if volume.is_some() {
+                    console.err("error: `--volume` cannot be used with `off`");
+                    return USAGE;
+                }
+                done(console, engine.remove_passthrough(&id).await)
+            } else {
+                let linear = match volume {
+                    Some(pct) if !pct.is_finite() || !(0.0..=100.0).contains(&pct) => {
+                        console.err("error: `--volume` must be between 0 and 100");
+                        return USAGE;
+                    }
+                    Some(pct) => Some(pct / 100.0),
+                    None => None,
+                };
+                warnings(
+                    console,
+                    engine.set_passthrough(&id, Some(target), linear).await,
+                )
+            }
+        }
         DevicesCommand::Remove { id, if_exists } => removed(
             console,
             engine.remove_device(&id).await.map(|()| Vec::new()),
@@ -466,20 +499,26 @@ async fn keys(engine: &EngineHandle, console: &mut dyn Console, command: KeysCom
         KeysCommand::Remove { name, if_exists } => {
             removed(console, engine.remove_key(&name).await, if_exists)
         }
-        KeysCommand::Check => match engine.check_keys().await {
-            Ok(report) => {
-                console.out(&show::checks(&report.checks));
-                for warning in &report.warnings {
-                    console.err(&format!("warning: {warning}"));
+        KeysCommand::Check { name } => {
+            let report = match name {
+                Some(name) => engine.check_key(&name).await,
+                None => engine.check_keys().await,
+            };
+            match report {
+                Ok(report) => {
+                    console.out(&show::checks(&report.checks));
+                    for warning in &report.warnings {
+                        console.err(&format!("warning: {warning}"));
+                    }
+                    if report.checks.iter().all(|c| c.result.is_ok()) {
+                        OK
+                    } else {
+                        FAILED
+                    }
                 }
-                if report.checks.iter().all(|c| c.result.is_ok()) {
-                    OK
-                } else {
-                    FAILED
-                }
+                Err(e) => fail(console, &e),
             }
-            Err(e) => fail(console, &e),
-        },
+        }
     }
 }
 

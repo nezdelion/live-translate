@@ -140,7 +140,72 @@ pub enum EventKind {
         direction: Option<char>,
         message: String,
     },
+    Passthrough {
+        device: String,
+        target_volume: f64,
+        applied: bool,
+        reason: PassthroughReason,
+    },
     RunEnded(RunEnd),
+}
+
+/// Why a device's passthrough has its current target volume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PassthroughReason {
+    Translating,
+    TranslationLost,
+    NoRun,
+    UserChange,
+}
+
+impl std::fmt::Display for PassthroughReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PassthroughReason::Translating => f.write_str("translating"),
+            PassthroughReason::TranslationLost => f.write_str("translation lost"),
+            PassthroughReason::NoRun => f.write_str("no run"),
+            PassthroughReason::UserChange => f.write_str("user change"),
+        }
+    }
+}
+
+/// Link state of a passthrough loopback on the audio server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PassthroughLink {
+    Linked,
+    Waiting,
+    Missing,
+}
+
+impl std::fmt::Display for PassthroughLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PassthroughLink::Linked => f.write_str("linked"),
+            PassthroughLink::Waiting => f.write_str("waiting"),
+            PassthroughLink::Missing => f.write_str("missing"),
+        }
+    }
+}
+
+/// Observed and desired passthrough state of a managed device.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PassthroughStatus {
+    pub target: String,
+    pub original_volume: f64,
+    /// Current linear amplitude (0.0-1.0) read from the server; `None` when the stream is missing.
+    pub volume: Option<f64>,
+    /// Effective target volume from this process's applier; `None` while another process runs.
+    pub target_volume: Option<f64>,
+    /// Reason for `target_volume`; `None` while another process runs.
+    pub reason: Option<PassthroughReason>,
+    /// Whether `target_volume` has been applied; `None` while another process runs.
+    pub applied: Option<bool>,
+    pub link: PassthroughLink,
+    /// Active run in another process, when this process does not know its targets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<RunInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -198,6 +263,7 @@ pub struct DeviceList {
 pub struct DeviceStatus {
     pub device: Device,
     pub presence: Presence,
+    pub passthrough: Option<PassthroughStatus>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

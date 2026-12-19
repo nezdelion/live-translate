@@ -1,17 +1,21 @@
 //! Starting a run: lease, devices, streams and direction tasks, all or nothing.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use lt_core::api::{
-    ApiError, DirectionState, DirectionStatus, DirectionUsage, EventKind, RunId, RunStatus,
-    StartRequest, Usage,
+    ApiError, DirectionState, DirectionStatus, DirectionUsage, EventKind, PassthroughReason, RunId,
+    RunStatus, StartRequest, Usage,
 };
-use lt_core::config::{Config, Direction, Profile, Provider, Tier, direction_label};
+use lt_core::config::{
+    Config, DeviceKind, Direction, Profile, Provider, Tier, direction_label, mic_play_sink,
+};
 use lt_core::cost::estimate;
 use lt_core::gate::Gate;
 use lt_core::ports::{Guard, OutputEvent, PlaybackTarget, RunInfo, RunLease};
 use lt_core::provider::SessionConfig;
+use lt_core::validate::{check_profile_feedback, different_mic_warnings, feedback_avoid_sinks};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -71,6 +75,125 @@ impl Run {
             &routes,
         )
     }
+
+    /// Snapshot of active routing for live passthrough feedback checks.
+    pub fn active_routing(&self) -> ActiveRouting {
+        ActiveRouting {
+            directions: self
+                .directions
+                .iter()
+                .map(|d| d.direction.clone())
+                .collect(),
+            default_route: self
+                .directions
+                .iter()
+                .find(|d| d.direction.output.is_none() && d.output.is_some())
+                .and_then(|d| d.shared.route()),
+        }
+    }
+
+    /// Computes effective passthrough targets for every device controlled by this run.
+    pub fn passthrough_targets(
+        &self,
+        user_changed: Option<&str>,
+    ) -> HashMap<String, (f64, PassthroughReason)> {
+        let mut controlled: HashMap<String, bool> = HashMap::new();
+        for d in &self.directions {
+            if d.output.is_none() {
+                continue;
+            }
+            let translating = !d.shared.is_translation_lost();
+            if let Some(dev) = self.config.device(&d.direction.input)
+                && dev.kind == DeviceKind::Speaker
+                && dev.passthrough.is_some()
+            {
+                let entry = controlled.entry(dev.id.clone()).or_insert(false);
+                *entry |= translating;
+            }
+            let out_sink = d.shared.route().or_else(|| {
+                d.direction
+                    .output
+                    .as_deref()
+                    .map(|o| self.config.played_sink(o))
+            });
+            if let Some(out_sink) = out_sink {
+                for dev in &self.config.devices {
+                    if dev.kind == DeviceKind::Mic
+                        && dev.passthrough.is_some()
+                        && mic_play_sink(&dev.id) == out_sink
+                    {
+                        let entry = controlled.entry(dev.id.clone()).or_insert(false);
+                        *entry |= translating;
+                    }
+                }
+            }
+        }
+        controlled
+            .into_iter()
+            .filter_map(|(id, translating)| {
+                let dev = self.config.device(&id)?;
+                let (vol, reason) = if translating {
+                    let reason = if user_changed == Some(id.as_str()) {
+                        PassthroughReason::UserChange
+                    } else {
+                        PassthroughReason::Translating
+                    };
+                    (dev.effective_original_volume(), reason)
+                } else {
+                    (1.0, PassthroughReason::TranslationLost)
+                };
+                Some((id, (vol, reason)))
+            })
+            .collect()
+    }
+
+    /// Recomputes `avoid` sinks for every default-output direction and updates their streams.
+    pub fn refresh_avoid(&self) {
+        let captured: Vec<String> = self
+            .directions
+            .iter()
+            .map(|d| self.config.played_sink(&d.direction.input))
+            .collect();
+        let avoid = feedback_avoid_sinks(&self.config, &captured);
+        for d in &self.directions {
+            if d.direction.output.is_none()
+                && let Some(output) = &d.output
+            {
+                output.lock().expect("output").set_avoid(avoid.clone());
+            }
+        }
+    }
+
+    /// Re-checks default-output routes against feedback loops through speaker passthroughs.
+    pub fn check_default_routes(&self, events: &crate::Publisher) {
+        let profile = Profile {
+            name: self.profile.clone().unwrap_or_else(|| AD_HOC.to_owned()),
+            directions: self
+                .directions
+                .iter()
+                .map(|d| d.direction.clone())
+                .collect(),
+        };
+        for d in &self.directions {
+            if d.direction.output.is_some() || d.output.is_none() {
+                continue;
+            }
+            let Some(route) = d.shared.route() else {
+                continue;
+            };
+            let loops = check_profile_feedback(&self.config, &profile, Some(&route));
+            d.shared
+                .loop_blocked(events, self.id, loops.into_iter().next());
+        }
+    }
+}
+
+/// Active run's directions and resolved default route, shared with `devices::set_passthrough`
+/// for live feedback checks.
+#[derive(Clone, Debug)]
+pub(crate) struct ActiveRouting {
+    pub directions: Vec<Direction>,
+    pub default_route: Option<String>,
 }
 
 /// Provider entry and tier of `direction`'s key under `config`.
@@ -178,16 +301,18 @@ fn prepare(ctx: &Ctx, run_id: RunId, request: StartRequest) -> Result<Prepared, 
 }
 
 /// Where direction `d` plays: its output (a microphone's playback sink), or the default
-/// output unless that would feed a source of the run.
+/// output unless that would feed a source of the run (directly or through speaker passthrough).
 fn target(config: &Config, directions: &[Direction], d: &Direction) -> PlaybackTarget {
-    match &d.output {
-        Some(output) => PlaybackTarget::Endpoint(config.played_sink(output)),
-        None => PlaybackTarget::Default {
-            avoid: directions
-                .iter()
-                .map(|d| config.played_sink(&d.input))
-                .collect(),
-        },
+    if let Some(output) = &d.output {
+        PlaybackTarget::Endpoint(config.played_sink(output))
+    } else {
+        let captured: Vec<String> = directions
+            .iter()
+            .map(|d| config.played_sink(&d.input))
+            .collect();
+        PlaybackTarget::Default {
+            avoid: feedback_avoid_sinks(config, &captured),
+        }
     }
 }
 
@@ -340,6 +465,7 @@ fn preparing_status(
 }
 
 /// Starts the run: nothing of it is left behind if any step fails.
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn start(
     ctx: Arc<Ctx>,
     run_id: RunId,
@@ -374,7 +500,7 @@ pub(crate) async fn start(
     let mut runners = Vec::new();
     let mut output_guard = OutputGuard(Vec::new());
     for (index, (d, key)) in directions.iter().zip(keys).enumerate() {
-        let direction = DirectionShared::new(direction_label(index), &d.key);
+        let direction = DirectionShared::new(run_id, direction_label(index), &d.key, notes.clone());
         if let Some(warning) = &key.warning {
             ctx.events.publish(
                 Some(run_id),
@@ -422,6 +548,42 @@ pub(crate) async fn start(
         });
     }
     output_guard.0.clear();
+    let profile_check = Profile {
+        name: profile.clone().unwrap_or_else(|| AD_HOC.to_owned()),
+        directions: directions.clone(),
+    };
+    let has_default_output = directions
+        .iter()
+        .zip(&runners)
+        .any(|(d, r)| d.output.is_none() && r.output.is_some());
+    let mut default_route = directions
+        .iter()
+        .zip(&runners)
+        .find(|(d, r)| d.output.is_none() && r.output.is_some())
+        .and_then(|(_, r)| r.shared.route());
+    if has_default_output && default_route.is_none() {
+        default_route = ctx.devices.default_sink().await.ok().flatten();
+    }
+    let loops = check_profile_feedback(&config, &profile_check, default_route.as_deref());
+    if let Some(msg) = loops.into_iter().next() {
+        for r in &runners {
+            if let Some(output) = &r.output {
+                output.lock().expect("output").deactivate();
+            }
+        }
+        return Err(failed(msg));
+    }
+    for (label, message) in
+        different_mic_warnings(&config, &profile_check, default_route.as_deref())
+    {
+        ctx.events.publish(
+            Some(run_id),
+            EventKind::Warning {
+                direction: Some(label),
+                message,
+            },
+        );
+    }
     let routes: Vec<String> = runners.iter().filter_map(|r| r.shared.route()).collect();
     if let Err(e) = lease.update(&info(
         &config,

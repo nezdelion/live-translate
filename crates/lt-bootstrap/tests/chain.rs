@@ -86,6 +86,8 @@ async fn tone_passes_capture_paced_output_and_virtual_mic() {
         kind,
         description: id.into(),
         persist: false,
+        passthrough: None,
+        original_volume: None,
     };
     devices
         .create(&device(SINK, DeviceKind::Speaker))

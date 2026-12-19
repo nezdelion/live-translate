@@ -215,6 +215,52 @@ impl Graph {
             .collect()
     }
 
+    /// Every link ever made to or from a node with `object.serial == serial`, present or
+    /// removed, with both ends resolved as they were when the link appeared.
+    pub fn links_of_serial(&self, serial: &str) -> Vec<StreamLink<'_>> {
+        let matching = |id: u32, t: Duration| {
+            self.at(NODE, id, t)
+                .filter(|node| node.prop("object.serial") == Some(serial))
+        };
+        self.links()
+            .filter_map(|link| {
+                let (out, input, t) = (link.link_out()?, link.link_in()?, link.added);
+                let (node, outgoing) = match matching(out, t) {
+                    Some(node) => (node, true),
+                    None => (matching(input, t)?, false),
+                };
+                let peer = self.at(NODE, if outgoing { input } else { out }, t);
+                Some(StreamLink {
+                    link,
+                    node,
+                    peer,
+                    outgoing,
+                })
+            })
+            .collect()
+    }
+
+    /// Every link ever made to or from any node matching `predicate`, present or removed.
+    pub fn links_matching(&self, predicate: impl Fn(&Object) -> bool) -> Vec<StreamLink<'_>> {
+        let matching = |id: u32, t: Duration| self.at(NODE, id, t).filter(|node| predicate(node));
+        self.links()
+            .filter_map(|link| {
+                let (out, input, t) = (link.link_out()?, link.link_in()?, link.added);
+                let (node, outgoing) = match matching(out, t) {
+                    Some(node) => (node, true),
+                    None => (matching(input, t)?, false),
+                };
+                let peer = self.at(NODE, if outgoing { input } else { out }, t);
+                Some(StreamLink {
+                    link,
+                    node,
+                    peer,
+                    outgoing,
+                })
+            })
+            .collect()
+    }
+
     /// Present objects that come from hardware: devices, or nodes with a `device.api`.
     pub fn hardware(&self) -> Vec<&Object> {
         self.present()

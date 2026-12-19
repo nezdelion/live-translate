@@ -301,6 +301,10 @@ struct Playback {
 }
 
 impl PlaybackStream for Playback {
+    fn set_avoid(&mut self, avoid: Vec<String>) {
+        let _ = self.commands.send(Command::SetAvoid(self.id, avoid));
+    }
+
     fn deactivate(&mut self) {
         // Silence from the next callback on; the stream is flushed and disconnected next.
         if self.active.swap(false, Ordering::Relaxed) {
@@ -319,6 +323,7 @@ impl Drop for Playback {
 
 enum Command {
     Open(u64, Spec),
+    SetAvoid(u64, Vec<String>),
     Close(u64),
 }
 
@@ -463,6 +468,16 @@ fn apply(commands: &mpsc::Receiver<Command>, entries: &mut HashMap<u64, Entry>) 
                         retry_at: None,
                     },
                 );
+            }
+            Ok(Command::SetAvoid(id, new_avoid)) => {
+                if let Some(entry) = entries.get_mut(&id)
+                    && let Kind::Playback {
+                        target: PlaybackTarget::Default { avoid },
+                        ..
+                    } = &mut entry.spec.kind
+                {
+                    *avoid = new_avoid;
+                }
             }
             Ok(Command::Close(id)) => {
                 if let Some(mut entry) = entries.remove(&id) {

@@ -180,7 +180,7 @@ fn collect_garbage(ctx: &Ctx, tx: &Tx, keys: &mut KeyState) -> Vec<String> {
 
 /// Adds key `request.name`, or replaces its value with `request.replace`. Returns warnings
 /// and the saved config.
-pub(crate) fn add(ctx: &Ctx, request: &AddKey) -> Result<(Vec<String>, Config), ApiError> {
+pub(crate) fn add(ctx: &Ctx, request: &AddKey) -> Result<Vec<String>, ApiError> {
     let tx = ctx.store.begin()?;
     let before = tx.config()?;
     let mut keys = tx.keys()?;
@@ -266,14 +266,20 @@ pub(crate) fn add(ctx: &Ctx, request: &AddKey) -> Result<(Vec<String>, Config), 
             }
             Err(e)
         }
-        Ok(true) => Ok((collect_garbage(ctx, &tx, &mut keys), after)),
-        Ok(false) => Ok((Vec::new(), after)),
+        Ok(true) => {
+            let warnings = collect_garbage(ctx, &tx, &mut keys);
+            ctx.notify_changed(after, None, Vec::new());
+            Ok(warnings)
+        }
+        Ok(false) => {
+            ctx.notify_changed(after, None, Vec::new());
+            Ok(Vec::new())
+        }
     }
 }
 
-/// Removes key `name`: it stops resolving at once, its value is deleted. Returns warnings
-/// and the saved config.
-pub(crate) fn remove(ctx: &Ctx, name: &str) -> Result<(Vec<String>, Config), ApiError> {
+/// Removes key `name`: it stops resolving at once, its value is deleted. Returns warnings.
+pub(crate) fn remove(ctx: &Ctx, name: &str) -> Result<Vec<String>, ApiError> {
     let tx = ctx.store.begin()?;
     let before = tx.config()?;
     let key = before.keys.get(name).ok_or_else(|| unknown_key(name))?;
@@ -311,16 +317,12 @@ pub(crate) fn remove(ctx: &Ctx, name: &str) -> Result<(Vec<String>, Config), Api
     } else {
         Vec::new()
     };
-    Ok((warnings, after))
+    ctx.notify_changed(after, None, Vec::new());
+    Ok(warnings)
 }
 
-/// Sets or clears the environment variable of key `name`. Returns warnings and the saved
-/// config.
-pub(crate) fn set_env(
-    ctx: &Ctx,
-    name: &str,
-    env: Option<String>,
-) -> Result<(Vec<String>, Config), ApiError> {
+/// Sets or clears the environment variable of key `name`. Returns warnings.
+pub(crate) fn set_env(ctx: &Ctx, name: &str, env: Option<String>) -> Result<Vec<String>, ApiError> {
     let tx = ctx.store.begin()?;
     let before = tx.config()?;
     let mut after = before.clone();
@@ -330,7 +332,9 @@ pub(crate) fn set_env(
         .ok_or_else(|| unknown_key(name))?
         .env_var = env;
     tx.save(&before, &after)?;
-    Ok((collect_garbage(ctx, &tx, &mut tx.keys()?), after))
+    let warnings = collect_garbage(ctx, &tx, &mut tx.keys()?);
+    ctx.notify_changed(after, None, Vec::new());
+    Ok(warnings)
 }
 
 /// Approves key `name` for its provider's current endpoints.
@@ -427,4 +431,47 @@ pub(crate) fn check(ctx: &Ctx) -> Result<KeyReport, ApiError> {
         }
     }
     Ok(KeyReport { checks, warnings })
+}
+
+/// Verifies a single named key with its provider and returns only the warnings that concern it
+/// (env fallback, value shared with a key of another tier). Other keys are never verified.
+pub(crate) fn check_one(ctx: &Ctx, name: &str) -> Result<KeyReport, ApiError> {
+    let config = ctx.store.config()?;
+    let key = config.keys.get(name).ok_or_else(|| unknown_key(name))?;
+    let keys = ctx.store.keys()?;
+    let mut warnings = Vec::new();
+    let result = match resolve(ctx, &config, &keys, name) {
+        Ok(r) => {
+            if let Some(warning) = r.warning {
+                warnings.push(format!("key `{name}`: {warning}"));
+            }
+            let verified = wait(r.kind.verify(&r.provider, &r.credential));
+            for (other_name, other_key) in &config.keys {
+                if other_name == name || other_key.tier == key.tier {
+                    continue;
+                }
+                let secret_id = keys
+                    .binding(&other_key.provider, other_name)
+                    .and_then(|b| b.secret_id.as_deref());
+                if let Ok(Some(other)) = ctx.secrets.get(secret_id, other_key.env_var.as_deref())
+                    && r.credential.same_value(&other.value)
+                {
+                    warnings.push(format!(
+                        "keys `{name}` and `{other_name}` use the same key value"
+                    ));
+                }
+            }
+            verified.map_err(KeyProblem::Provider)
+        }
+        Err(e) => Err(KeyProblem::Unusable(e.to_string())),
+    };
+    Ok(KeyReport {
+        checks: vec![KeyCheck {
+            name: name.to_owned(),
+            provider: key.provider.clone(),
+            tier: key.tier,
+            result,
+        }],
+        warnings,
+    })
 }

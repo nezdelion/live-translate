@@ -22,7 +22,7 @@ use lt_core::provider::{
     Connected, ProviderError, ProviderKind, SessionConfig, SessionEvent, SessionEvents,
     TranslatorSession,
 };
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::time;
 
 use crate::Publisher;
@@ -32,6 +32,10 @@ const STABLE: Duration = Duration::from_secs(10);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// Oldest audio admitted at send time (matches the 5 s input window).
 const INPUT_WINDOW: Duration = Duration::from_secs(5);
+/// Time from first unanswered loud chunk before translation counts as lost.
+const UNANSWERED_DEADLINE: Duration = Duration::from_secs(4);
+/// Minimum cumulative loud audio captured since last answer for unanswered speech to trigger.
+const UNANSWERED_MIN_LOUD: Duration = Duration::from_secs(2);
 
 pub(crate) type SharedOutput = Arc<Mutex<Box<dyn SpeechOutput>>>;
 
@@ -46,15 +50,30 @@ pub(crate) enum Note {
     RouteChanged {
         run_id: RunId,
     },
+    PassthroughChanged {
+        run_id: RunId,
+    },
+}
+
+#[derive(Default)]
+struct Unanswered {
+    first_loud: Option<Instant>,
+    loud_total: Duration,
+    lost: bool,
+    last_answer_at: Option<Instant>,
 }
 
 /// State of a direction shared with the engine: usage, displayed state, current activity.
 pub(crate) struct DirectionShared {
     pub label: char,
     pub key: String,
+    pub run_id: RunId,
+    notes: mpsc::UnboundedSender<Note>,
     stopped: AtomicBool,
     usage: Mutex<Usage>,
     status: Mutex<Status>,
+    unanswered: Mutex<Unanswered>,
+    deadline_notify: Notify,
     /// Resolved playback sink name when routed (for example the default sink).
     route: Mutex<Option<String>>,
     /// What the direction is doing, for the teardown report.
@@ -73,13 +92,17 @@ struct Status {
     phase: Phase,
     source_down: Option<String>,
     output_down: Option<String>,
+    loop_blocked: Option<String>,
 }
 
 impl Status {
-    /// The displayed state and its reason: an unavailable source, then an unavailable output,
-    /// override the phase.
+    /// The displayed state and its reason: an unavailable source, then an unavailable output
+    /// (playback down or feedback loop), override the phase.
     fn shown(&self) -> (DirectionState, Option<&str>) {
-        match (&self.source_down, &self.output_down) {
+        match (
+            &self.source_down,
+            self.output_down.as_deref().or(self.loop_blocked.as_deref()),
+        ) {
             (Some(why), _) => (DirectionState::SourceUnavailable, Some(why)),
             (None, Some(why)) => (DirectionState::OutputUnavailable, Some(why)),
             (None, None) => (
@@ -95,21 +118,126 @@ impl Status {
     }
 }
 
+fn state_loses_translation(state: DirectionState) -> bool {
+    matches!(
+        state,
+        DirectionState::Error
+            | DirectionState::SourceUnavailable
+            | DirectionState::OutputUnavailable
+            | DirectionState::Stopped
+    )
+}
+
 impl DirectionShared {
-    pub fn new(label: char, key: &str) -> Arc<Self> {
+    pub fn new(
+        run_id: RunId,
+        label: char,
+        key: &str,
+        notes: mpsc::UnboundedSender<Note>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             label,
             key: key.to_owned(),
+            run_id,
+            notes,
             stopped: AtomicBool::new(false),
             usage: Mutex::new(Usage::default()),
             status: Mutex::new(Status {
                 phase: Phase::Starting,
                 source_down: None,
                 output_down: None,
+                loop_blocked: None,
             }),
+            unanswered: Mutex::new(Unanswered::default()),
+            deadline_notify: Notify::new(),
             route: Mutex::new(None),
             activity: Mutex::new("start"),
         })
+    }
+
+    /// True when this direction cannot currently be heard as translation (error, unavailable
+    /// source/output, stopped, or unanswered speech past the 4 s / 2 s loud threshold).
+    pub fn is_translation_lost(&self) -> bool {
+        state_loses_translation(self.state()) || self.unanswered.lock().expect("unanswered").lost
+    }
+
+    /// Records a loud captured chunk; returns whether the unanswered-speech timer needs arming.
+    pub fn on_loud_chunk(&self, captured_at: Instant) {
+        let mut notify_actor = false;
+        let mut notify_timer = false;
+        {
+            let mut u = self.unanswered.lock().expect("unanswered");
+            if !u.lost && u.last_answer_at.is_none_or(|ans| captured_at >= ans) {
+                let first = *u.first_loud.get_or_insert(captured_at);
+                u.loud_total += CHUNK_DURATION;
+                if u.loud_total >= UNANSWERED_MIN_LOUD {
+                    let deadline = first + UNANSWERED_DEADLINE;
+                    if now() >= deadline {
+                        u.lost = true;
+                        notify_actor = true;
+                    } else {
+                        notify_timer = true;
+                    }
+                }
+            }
+        }
+        if notify_timer {
+            self.deadline_notify.notify_one();
+        }
+        if notify_actor {
+            let _ = self.notes.send(Note::PassthroughChanged {
+                run_id: self.run_id,
+            });
+        }
+    }
+
+    /// Records non-empty translated audio received from the current provider session.
+    pub fn on_translated_audio(&self) {
+        let was_lost = {
+            let mut u = self.unanswered.lock().expect("unanswered");
+            let prev = u.lost;
+            u.first_loud = None;
+            u.loud_total = Duration::ZERO;
+            u.lost = false;
+            u.last_answer_at = Some(now());
+            prev
+        };
+        self.deadline_notify.notify_one();
+        if was_lost {
+            let _ = self.notes.send(Note::PassthroughChanged {
+                run_id: self.run_id,
+            });
+        }
+    }
+
+    fn next_unanswered_deadline(&self) -> Option<Instant> {
+        let u = self.unanswered.lock().expect("unanswered");
+        if !u.lost && u.loud_total >= UNANSWERED_MIN_LOUD {
+            u.first_loud.map(|t0| t0 + UNANSWERED_DEADLINE)
+        } else {
+            None
+        }
+    }
+
+    fn fire_unanswered_if_due(&self) {
+        let tripped = {
+            let mut u = self.unanswered.lock().expect("unanswered");
+            if !u.lost
+                && u.loud_total >= UNANSWERED_MIN_LOUD
+                && u.first_loud
+                    .is_some_and(|t0| now() >= t0 + UNANSWERED_DEADLINE)
+            {
+                u.lost = true;
+                true
+            } else {
+                false
+            }
+        };
+        if tripped {
+            let _ = self.notes.send(Note::PassthroughChanged {
+                run_id: self.run_id,
+            });
+        }
     }
 
     /// Stops sending and playing at once and returns the final usage.
@@ -150,12 +278,16 @@ impl DirectionShared {
     /// Applies `change` and publishes the displayed state if it changed, under the
     /// publisher's synchronization lock so status snapshots agree with `seq`.
     fn update(&self, events: &Publisher, run_id: RunId, change: impl FnOnce(&mut Status)) {
+        let mut passthrough_changed = false;
         events.with_lock(|pub_guard| {
             let mut status = self.status.lock().expect("status");
             let before = status.shown().0;
             change(&mut status);
             let (shown, detail) = status.shown();
             if shown != before && !self.stopped() {
+                if state_loses_translation(before) != state_loses_translation(shown) {
+                    passthrough_changed = true;
+                }
                 pub_guard.publish(
                     Some(run_id),
                     EventKind::State {
@@ -166,10 +298,17 @@ impl DirectionShared {
                 );
             }
         });
+        if passthrough_changed {
+            let _ = self.notes.send(Note::PassthroughChanged { run_id });
+        }
     }
 
     pub fn output_down(&self, events: &Publisher, run_id: RunId, why: Option<String>) {
         self.update(events, run_id, |s| s.output_down = why);
+    }
+
+    pub fn loop_blocked(&self, events: &Publisher, run_id: RunId, why: Option<String>) {
+        self.update(events, run_id, |s| s.loop_blocked = why);
     }
 
     pub fn set_route(&self, name: String) -> bool {
@@ -253,12 +392,72 @@ enum Out {
 
 enum Wake {
     Cancel,
-    Capture(Option<CaptureEvent>),
+    Capture(Option<(Chunk, bool)>, Duration),
     Tick,
     Connected(Result<Connected, ProviderError>),
     Retry,
     Session(Option<Result<SessionEvent, ProviderError>>),
     Drain(usize, Option<Result<SessionEvent, ProviderError>>),
+}
+
+struct CaptureQueue {
+    chunks: VecDeque<(Chunk, bool)>,
+    dropped: Duration,
+    closed: bool,
+}
+
+/// Bounded queue fed by the capture reader task so speech accounting and source availability
+/// stay live even while provider sends or flushes are blocked.
+struct CaptureInbox {
+    queue: Mutex<CaptureQueue>,
+    notify: Notify,
+}
+
+impl CaptureInbox {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            queue: Mutex::new(CaptureQueue {
+                chunks: VecDeque::new(),
+                dropped: Duration::ZERO,
+                closed: false,
+            }),
+            notify: Notify::new(),
+        })
+    }
+
+    fn push(&self, chunk: Chunk, loud: bool) {
+        let mut q = self.queue.lock().expect("capture queue");
+        if q.chunks.len() == INPUT_BACKLOG_CHUNKS {
+            q.chunks.pop_front();
+            q.dropped += CHUNK_DURATION;
+        }
+        q.chunks.push_back((chunk, loud));
+        drop(q);
+        self.notify.notify_one();
+    }
+
+    fn close(&self) {
+        self.queue.lock().expect("capture queue").closed = true;
+        self.notify.notify_one();
+    }
+
+    async fn next(&self) -> (Option<(Chunk, bool)>, Duration) {
+        loop {
+            let notified = self.notify.notified();
+            {
+                let mut q = self.queue.lock().expect("capture queue");
+                if let Some(item) = q.chunks.pop_front() {
+                    let dropped = std::mem::take(&mut q.dropped);
+                    return (Some(item), dropped);
+                }
+                if q.closed {
+                    let dropped = std::mem::take(&mut q.dropped);
+                    return (None, dropped);
+                }
+            }
+            notified.await;
+        }
+    }
 }
 
 pub(crate) struct Runner {
@@ -274,9 +473,38 @@ pub(crate) struct Runner {
     pub gate: Gate,
 }
 
+struct DirectionCore {
+    run_id: RunId,
+    shared: Arc<DirectionShared>,
+    events: Arc<Publisher>,
+    notes: mpsc::UnboundedSender<Note>,
+    cancel: watch::Receiver<bool>,
+    output: Option<SharedOutput>,
+    spec: Arc<SessionSpec>,
+    gate: Gate,
+}
+
+impl DirectionCore {
+    fn activity(&self, what: &'static str) {
+        *self.shared.activity.lock().expect("activity") = what;
+    }
+
+    fn publish(&self, kind: EventKind) {
+        self.events.publish(Some(self.run_id), kind);
+    }
+
+    fn warn(&self, message: String) {
+        self.publish(EventKind::Warning {
+            direction: Some(self.shared.label),
+            message,
+        });
+    }
+}
+
 /// Mutable loop state of a running direction.
 struct Direction {
-    r: Runner,
+    r: DirectionCore,
+    inbox: Arc<CaptureInbox>,
     capture_closed: bool,
     session: Session,
     /// Oldest-first draining sessions (at most 2: never more than two open sessions).
@@ -304,25 +532,139 @@ fn backoff(failures: u32) -> Duration {
     base.mul_f64(0.8 + 0.4 * fastrand::f64()).min(MAX_BACKOFF)
 }
 
+fn spawn_capture_reader(
+    run_id: RunId,
+    gate_db: f64,
+    mut capture: Box<dyn CaptureStream>,
+    inbox: Arc<CaptureInbox>,
+    shared: Arc<DirectionShared>,
+    events: Arc<Publisher>,
+    mut cancel: watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            let event = tokio::select! {
+                biased;
+                _ = cancel.changed() => break,
+                event = capture.next() => event,
+            };
+            match event {
+                None => {
+                    inbox.close();
+                    break;
+                }
+                Some(CaptureEvent::Chunk(chunk)) => {
+                    let loud = level_dbfs(&chunk.pcm) > gate_db;
+                    if loud {
+                        shared.on_loud_chunk(chunk.captured_at);
+                    }
+                    inbox.push(chunk, loud);
+                }
+                Some(CaptureEvent::Dropped(lost)) => {
+                    events.publish(
+                        Some(run_id),
+                        EventKind::Warning {
+                            direction: Some(shared.label),
+                            message: format!(
+                                "dropped {:.1} s of captured audio that could not be sent in time",
+                                lost.as_secs_f64()
+                            ),
+                        },
+                    );
+                }
+                Some(CaptureEvent::Unavailable(why)) => {
+                    shared.update(&events, run_id, |s| s.source_down = Some(why));
+                }
+                Some(CaptureEvent::Available) => {
+                    shared.update(&events, run_id, |s| s.source_down = None);
+                }
+            }
+        }
+    })
+}
+
+struct TaskGuard(Option<tokio::task::JoinHandle<()>>);
+
+impl TaskGuard {
+    async fn finish(mut self) {
+        if let Some(task) = self.0.take() {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+}
+
+impl Drop for TaskGuard {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            task.abort();
+        }
+    }
+}
+
 impl Runner {
-    fn activity(&self, what: &'static str) {
-        *self.shared.activity.lock().expect("activity") = what;
-    }
-
-    fn publish(&self, kind: EventKind) {
-        self.events.publish(Some(self.run_id), kind);
-    }
-
-    fn warn(&self, message: String) {
-        self.publish(EventKind::Warning {
-            direction: Some(self.shared.label),
-            message,
-        });
-    }
-
     pub async fn run(self) {
+        let Runner {
+            run_id,
+            shared,
+            events,
+            notes,
+            cancel,
+            capture,
+            output,
+            spec,
+            gate_db,
+            gate,
+        } = self;
+        let watcher = TaskGuard(Some({
+            let shared = shared.clone();
+            let mut cancel = cancel.clone();
+            tokio::spawn(async move {
+                loop {
+                    let deadline = shared.next_unanswered_deadline();
+                    match deadline {
+                        Some(at) => {
+                            let target = time::Instant::from_std(at);
+                            tokio::select! {
+                                biased;
+                                _ = cancel.changed() => break,
+                                () = time::sleep_until(target) => shared.fire_unanswered_if_due(),
+                                () = shared.deadline_notify.notified() => {}
+                            }
+                        }
+                        None => {
+                            tokio::select! {
+                                biased;
+                                _ = cancel.changed() => break,
+                                () = shared.deadline_notify.notified() => {}
+                            }
+                        }
+                    }
+                }
+            })
+        }));
+        let inbox = CaptureInbox::new();
+        let capture_task = TaskGuard(Some(spawn_capture_reader(
+            run_id,
+            gate_db,
+            capture,
+            inbox.clone(),
+            shared.clone(),
+            events.clone(),
+            cancel.clone(),
+        )));
         let mut direction = Direction {
-            r: self,
+            r: DirectionCore {
+                run_id,
+                shared,
+                events,
+                notes,
+                cancel,
+                output,
+                spec,
+                gate,
+            },
+            inbox,
             capture_closed: false,
             session: Session::Waiting,
             draining: VecDeque::new(),
@@ -335,6 +677,10 @@ impl Runner {
             done: false,
         };
         direction.run().await;
+        direction.r.activity("capture close");
+        capture_task.finish().await;
+        watcher.finish().await;
+        direction.r.activity("done");
     }
 }
 
@@ -346,7 +692,7 @@ impl Direction {
         while !self.done {
             match self.wake(&mut tick).await {
                 Wake::Cancel => break,
-                Wake::Capture(event) => self.on_capture(event).await,
+                Wake::Capture(item, dropped) => self.on_capture(item, dropped).await,
                 Wake::Tick => {
                     let actions = self.r.gate.on_tick(now());
                     self.act(actions).await;
@@ -369,12 +715,12 @@ impl Direction {
             self.r.activity("session close");
             live.session.close().await;
         }
-        self.r.activity("done");
     }
 
     async fn wake(&mut self, tick: &mut time::Interval) -> Wake {
         let Self {
             r,
+            inbox,
             capture_closed,
             session,
             draining,
@@ -386,7 +732,7 @@ impl Direction {
             _ = r.cancel.changed() => Wake::Cancel,
             wake = session.wake() => wake,
             (index, event) = next_drain(draining), if has_drain => Wake::Drain(index, event),
-            event = r.capture.next(), if !*capture_closed => Wake::Capture(event),
+            (item, dropped) = inbox.next(), if !*capture_closed => Wake::Capture(item, dropped),
             _ = tick.tick() => Wake::Tick,
         }
     }
@@ -401,28 +747,13 @@ impl Direction {
         self.r.publish(kind);
     }
 
-    async fn on_capture(&mut self, event: Option<CaptureEvent>) {
-        let (events, run_id) = (&self.r.events, self.r.run_id);
-        match event {
+    async fn on_capture(&mut self, item: Option<(Chunk, bool)>, dropped: Duration) {
+        self.lost += dropped;
+        match item {
             None => self.capture_closed = true,
-            Some(CaptureEvent::Chunk(chunk)) => {
-                let loud = level_dbfs(&chunk.pcm) > self.r.gate_db;
+            Some((chunk, loud)) => {
                 let actions = self.r.gate.on_chunk(chunk, loud);
                 self.act(actions).await;
-            }
-            Some(CaptureEvent::Dropped(lost)) => self.r.warn(format!(
-                "dropped {:.1} s of captured audio that could not be sent in time",
-                lost.as_secs_f64()
-            )),
-            Some(CaptureEvent::Unavailable(why)) => {
-                self.r
-                    .shared
-                    .update(events, run_id, |s| s.source_down = Some(why));
-            }
-            Some(CaptureEvent::Available) => {
-                self.r
-                    .shared
-                    .update(events, run_id, |s| s.source_down = None);
             }
         }
     }
@@ -617,6 +948,9 @@ impl Direction {
                 }
             }
             Some(Ok(event)) => {
+                if matches!(&event, SessionEvent::Audio(pcm) if !pcm.is_empty()) {
+                    self.r.shared.on_translated_audio();
+                }
                 self.count_received(&event);
                 let hold = !self.draining.is_empty();
                 self.on_event(event, hold);
@@ -758,7 +1092,8 @@ impl Direction {
             SessionEvent::GoAway => {}
             event if hold => self.hold(event),
             SessionEvent::Audio(pcm) => {
-                if let Some(output) = &self.r.output
+                if !pcm.is_empty()
+                    && let Some(output) = &self.r.output
                     && !self.r.shared.stopped()
                 {
                     output.lock().expect("output").push(self.turn, &pcm);

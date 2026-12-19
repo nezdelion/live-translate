@@ -18,6 +18,7 @@ mod failures;
 mod fresh;
 mod harness;
 mod keys;
+mod passthrough;
 mod processes;
 mod reconnect;
 mod repeat;

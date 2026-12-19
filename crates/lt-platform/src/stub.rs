@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use lt_core::config::Device;
 use lt_core::ports::{
     AudioBackend, BlockSource, CaptureStream, DeviceBackend, Endpoint, Guard, HostError,
-    HostServices, PlatformError, PlaybackEvents, PlaybackStream, PlaybackTarget, RunInfo, RunLease,
-    WriteOutcome,
+    HostServices, PassthroughControl, PassthroughStreamInfo, PlatformError, PlaybackEvents,
+    PlaybackStream, PlaybackTarget, RunInfo, RunLease, WriteOutcome,
 };
 
 pub struct StubAudio;
@@ -40,6 +40,14 @@ impl DeviceBackend for StubDevices {
         Err(PlatformError::Unsupported)
     }
 
+    async fn observe(&self) -> Result<(Vec<Endpoint>, Vec<PassthroughStreamInfo>), PlatformError> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn default_sink(&self) -> Result<Option<String>, PlatformError> {
+        Err(PlatformError::Unsupported)
+    }
+
     async fn create(&self, _: &Device) -> Result<(), PlatformError> {
         Err(PlatformError::Unsupported)
     }
@@ -61,6 +69,21 @@ impl DeviceBackend for StubDevices {
     }
 
     async fn restore_persistence(&self, _: Option<&[u8]>) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported)
+    }
+}
+
+#[async_trait]
+impl PassthroughControl for StubDevices {
+    async fn sync_passthroughs(&self, _: &[Device]) -> Result<Vec<String>, PlatformError> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn set_volume(&self, _: &str, _: f64) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn get_volumes(&self) -> Result<Vec<(String, f64)>, PlatformError> {
         Err(PlatformError::Unsupported)
     }
 }
@@ -104,6 +127,8 @@ mod tests {
             kind: DeviceKind::Speaker,
             description: "X".into(),
             persist: false,
+            passthrough: None,
+            original_volume: None,
         };
         assert_eq!(StubDevices.list().await, Err(PlatformError::Unsupported));
         assert_eq!(

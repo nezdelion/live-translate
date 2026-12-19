@@ -2,10 +2,14 @@
 //! monitors) and pipewire-pulse under the test root, with harness-written config files,
 //! a registry observer, test sinks, players and recorders.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
+
+use serde_json::Value;
 
 use crate::graph::{Graph, METADATA, NODE};
 use crate::proc::{FirstSignal, Input, Proc};
@@ -28,6 +32,7 @@ pub struct AudioServer {
     wireplumber: Option<Proc>,
     pipewire: Option<Proc>,
     log: PathBuf,
+    seen_passthrough: Mutex<BTreeMap<String, BTreeSet<String>>>,
     ctx: Ctx,
 }
 
@@ -45,6 +50,7 @@ impl AudioServer {
             wireplumber: None,
             pipewire: None,
             log: PathBuf::new(),
+            seen_passthrough: Mutex::new(BTreeMap::new()),
             ctx,
         };
         server.launch();
@@ -215,6 +221,60 @@ impl AudioServer {
         self.pactl(&["unload-module", &index.to_string()]);
     }
 
+    /// Samples passthrough streams (`live-translate.managed = device_id` and
+    /// `live-translate.role = passthrough`) from `pactl -f json list sink-inputs` and
+    /// `source-outputs`, matched by `object.serial` to their current and historical links
+    /// in the continuous PipeWire registry observer.
+    pub fn sample_passthrough_streams(&self, device_id: &str) -> Vec<PassthroughStream> {
+        let mut streams = parse_pactl_streams(
+            StreamKind::SinkInput,
+            &self.pactl(&["-f", "json", "list", "sink-inputs"]),
+        );
+        streams.extend(parse_pactl_streams(
+            StreamKind::SourceOutput,
+            &self.pactl(&["-f", "json", "list", "source-outputs"]),
+        ));
+        streams.retain(|s| {
+            s.properties
+                .get("live-translate.managed")
+                .map(String::as_str)
+                == Some(device_id)
+                && s.properties.get("live-translate.role").map(String::as_str)
+                    == Some("passthrough")
+        });
+        self.sync();
+        let graph = self.graph();
+        attach_graph_links(&mut streams, &graph);
+        let mut seen = self.seen_passthrough.lock().expect("seen_passthrough lock");
+        let entry = seen.entry(device_id.to_owned()).or_default();
+        for s in &streams {
+            if let Some(serial) = &s.serial {
+                entry.insert(serial.clone());
+            }
+        }
+        streams
+    }
+
+    /// Verifies that at least one passthrough stream exists for `device_id` and that neither
+    /// its current links nor any historical link in the PipeWire registry went to a peer
+    /// outside `allowed_peers`. Fails on an empty sample.
+    pub fn check_passthrough_links(
+        &self,
+        device_id: &str,
+        allowed_peers: &[&str],
+    ) -> Result<Vec<PassthroughStream>, String> {
+        let streams = self.sample_passthrough_streams(device_id);
+        let graph = self.graph();
+        let seen_serials: Vec<String> = self
+            .seen_passthrough
+            .lock()
+            .expect("seen_passthrough lock")
+            .get(device_id)
+            .map_or_default(|s| s.iter().cloned().collect());
+        check_streams_against_graph(device_id, &streams, &seen_serials, &graph, allowed_peers)?;
+        Ok(streams)
+    }
+
     /// Plays `wav` into the node `target` with `pw-play`, without fallback: when `target`
     /// is absent or disappears the player fails instead of moving to another node.
     pub fn play(&self, target: &str, wav: &Path) -> Player {
@@ -265,6 +325,145 @@ impl AudioServer {
             dir,
         }
     }
+}
+
+/// Kind of `PulseAudio` stream observed via `pactl -f json list`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamKind {
+    SinkInput,
+    SourceOutput,
+}
+
+/// One passthrough stream sampled from `pactl` and correlated with the PipeWire graph.
+#[derive(Clone, Debug)]
+pub struct PassthroughStream {
+    pub kind: StreamKind,
+    pub index: u64,
+    pub owner_module: Option<u64>,
+    pub serial: Option<String>,
+    pub properties: BTreeMap<String, String>,
+    /// Linear amplitude factor derived from Pulse's cubic `pa_volume_t` (`(v / 65536)^3`).
+    pub volume: Option<f64>,
+    /// Peer `node.name`s currently linked to this stream's node.
+    pub current_peers: Vec<String>,
+    /// Every peer `node.name` ever linked to this stream's node in the graph history.
+    pub all_peers: Vec<String>,
+}
+
+const PA_VOLUME_NORM: f64 = 65536.0;
+
+fn json_scalar_to_string(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn parse_pactl_streams(kind: StreamKind, json: &str) -> Vec<PassthroughStream> {
+    let entries: Vec<Value> = serde_json::from_str(json).expect("pactl json list");
+    entries
+        .into_iter()
+        .filter_map(|item| {
+            let index = item.get("index")?.as_u64()?;
+            let owner_module = item
+                .get("owner_module")
+                .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()));
+            let mut properties = BTreeMap::new();
+            if let Some(map) = item.get("properties").and_then(Value::as_object) {
+                for (k, v) in map {
+                    if let Some(s) = json_scalar_to_string(v) {
+                        properties.insert(k.clone(), s);
+                    }
+                }
+            }
+            let serial = properties.get("object.serial").cloned();
+            let volume = item
+                .get("volume")
+                .and_then(Value::as_object)
+                .and_then(|channels| {
+                    let values: Vec<f64> = channels
+                        .values()
+                        .filter_map(|ch| ch.get("value")?.as_f64())
+                        .map(|v| (v / PA_VOLUME_NORM).powi(3))
+                        .collect();
+                    (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
+                });
+            Some(PassthroughStream {
+                kind,
+                index,
+                owner_module,
+                serial,
+                properties,
+                volume,
+                current_peers: Vec::new(),
+                all_peers: Vec::new(),
+            })
+        })
+        .collect()
+}
+
+fn attach_graph_links(streams: &mut [PassthroughStream], graph: &Graph) {
+    for stream in streams {
+        let Some(serial) = stream.serial.as_deref() else {
+            continue;
+        };
+        let mut current = Vec::new();
+        let mut all = Vec::new();
+        for link in graph.links_of_serial(serial) {
+            let Some(peer) = link.peer_name() else {
+                continue;
+            };
+            let peer = peer.to_owned();
+            if !all.contains(&peer) {
+                all.push(peer.clone());
+            }
+            if link.link.removed.is_none() && !current.contains(&peer) {
+                current.push(peer);
+            }
+        }
+        current.sort();
+        all.sort();
+        stream.current_peers = current;
+        stream.all_peers = all;
+    }
+}
+
+fn check_streams_against_graph(
+    device_id: &str,
+    streams: &[PassthroughStream],
+    seen_serials: &[String],
+    graph: &Graph,
+    allowed_peers: &[&str],
+) -> Result<(), String> {
+    if streams.is_empty() {
+        return Err(format!("no passthrough stream found for `{device_id}`"));
+    }
+    for stream in streams {
+        for peer in &stream.all_peers {
+            if !allowed_peers.contains(&peer.as_str()) {
+                return Err(format!(
+                    "passthrough {:?} #{} (serial {:?}) for `{device_id}` linked to unexpected peer `{peer}` (allowed: {allowed_peers:?})",
+                    stream.kind, stream.index, stream.serial
+                ));
+            }
+        }
+    }
+    // Check any previously sampled serial for `device_id` as well as any graph node with
+    // matching properties, so a transient wrong link between samples is not missed.
+    for serial in seen_serials {
+        for link in graph.links_of_serial(serial) {
+            if let Some(peer) = link.peer_name()
+                && !allowed_peers.contains(&peer)
+            {
+                return Err(format!(
+                    "historical passthrough serial `{serial}` for `{device_id}` linked to unexpected peer `{peer}` (allowed: {allowed_peers:?})"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A `pw-play` process.
@@ -446,5 +645,66 @@ mod tests {
             without_section(text, "context.exec"),
             "a = 1\n\nb = { c = 2 }\n"
         );
+    }
+
+    #[test]
+    fn passthrough_observer_parses_streams_fails_empty_and_catches_wrong_link() {
+        let json = r#"[
+            {
+                "index": 12,
+                "owner_module": 42,
+                "volume": {
+                    "front-left": { "value": 34821, "value_percent": "53%", "db": "-16.48 dB" },
+                    "front-right": { "value": 34821, "value_percent": "53%", "db": "-16.48 dB" }
+                },
+                "properties": {
+                    "live-translate.managed": 57,
+                    "live-translate.role": "passthrough",
+                    "object.serial": 999
+                }
+            }
+        ]"#;
+        let mut streams = parse_pactl_streams(StreamKind::SinkInput, json);
+        assert_eq!(streams.len(), 1);
+        assert_eq!(streams[0].index, 12);
+        assert_eq!(streams[0].owner_module, Some(42));
+        assert_eq!(
+            streams[0]
+                .properties
+                .get("live-translate.managed")
+                .map(String::as_str),
+            Some("57")
+        );
+        assert!((streams[0].volume.unwrap() - 0.15).abs() < 0.001);
+
+        let empty_graph = Graph::default();
+        assert!(
+            check_streams_against_graph("57", &[], &[], &empty_graph, &["good_sink"])
+                .unwrap_err()
+                .contains("no passthrough stream")
+        );
+
+        let log = [
+            serde_json::json!({"event":"global","t":10,"id":1,"type":"PipeWire:Interface:Node","props":{"object.serial":"999","node.name":"loopback-out","live-translate.managed":"57","live-translate.role":"passthrough"}}).to_string(),
+            serde_json::json!({"event":"global","t":11,"id":2,"type":"PipeWire:Interface:Node","props":{"node.name":"good_sink"}}).to_string(),
+            serde_json::json!({"event":"global","t":12,"id":3,"type":"PipeWire:Interface:Node","props":{"node.name":"wrong_sink"}}).to_string(),
+            serde_json::json!({"event":"global","t":20,"id":10,"type":"PipeWire:Interface:Link","props":{"link.output.node":"1","link.input.node":"3"}}).to_string(),
+            serde_json::json!({"event":"remove","t":25,"id":10}).to_string(),
+            serde_json::json!({"event":"global","t":30,"id":11,"type":"PipeWire:Interface:Link","props":{"link.output.node":"1","link.input.node":"2"}}).to_string(),
+        ]
+        .join("\n");
+        let graph = Graph::parse(&log);
+        attach_graph_links(&mut streams, &graph);
+        assert_eq!(streams[0].current_peers, ["good_sink"]);
+        assert_eq!(streams[0].all_peers, ["good_sink", "wrong_sink"]);
+        let err = check_streams_against_graph(
+            "57",
+            &streams,
+            &["999".to_owned()],
+            &graph,
+            &["good_sink"],
+        )
+        .unwrap_err();
+        assert!(err.contains("wrong_sink"), "{err}");
     }
 }

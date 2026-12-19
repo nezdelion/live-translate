@@ -44,6 +44,22 @@ pub fn devices(list: &DeviceList) -> String {
             "{}  {kind}  \"{}\"  {presence}{persist}",
             d.id, d.description
         );
+        if let Some(pt) = &status.passthrough {
+            let orig = (pt.original_volume * 100.0).round() as u32;
+            let now = match pt.volume {
+                Some(v) => format!("{}%", (v * 100.0).round() as u32),
+                None => "unknown".to_owned(),
+            };
+            let owner = pt
+                .owner
+                .as_ref()
+                .map_or_else(String::new, |o| format!("; {o}"));
+            let _ = writeln!(
+                text,
+                "  passthrough {}  original {orig}%  volume {now}  {}{owner}",
+                pt.target, pt.link
+            );
+        }
     }
     text.push_str("\naudio endpoints:\n");
     for e in &list.endpoints {

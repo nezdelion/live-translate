@@ -196,6 +196,7 @@ fn start_engine(
         audio: audio.clone(),
         outputs: Arc::new(FakeOutputs::default()),
         devices: devices.clone(),
+        passthrough: devices.clone(),
         host: host.clone(),
         secrets: secrets.clone(),
         kinds,
@@ -926,5 +927,139 @@ async fn fatal_run_error_names_direction_key_kind_and_reason() {
     assert!(
         err.contains("error: direction A (key `paid`): invalid key: API key not valid"),
         "stderr: {err}"
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn passthrough_cli_commands_list_rows_and_single_key_check() {
+    use lt_engine::ports::{EndpointKind, HostServices};
+    let env = Env::new();
+    env.devices.foreign("H", EndpointKind::Sink);
+    env.devices.foreign("K", EndpointKind::Sink);
+    assert_eq!(env.lt("devices add-speaker lt_listen --persist").await, OK);
+
+    // Set with --volume 20 (linear 0.2), then repeat: byte-identical config and one loopback.
+    assert_eq!(
+        env.lt("devices passthrough lt_listen H --volume 20").await,
+        OK
+    );
+    let cfg_once = std::fs::read(&env.paths.config).unwrap();
+    let cfg_text = String::from_utf8(cfg_once.clone()).unwrap();
+    assert!(cfg_text.contains("passthrough = \"H\""), "{cfg_text}");
+    assert!(cfg_text.contains("original_volume = 0.2"), "{cfg_text}");
+    assert_eq!(lock(&env.devices.loopbacks)["lt_listen"].len(), 1);
+
+    assert_eq!(
+        env.lt("devices passthrough lt_listen H --volume 20").await,
+        OK
+    );
+    assert_eq!(std::fs::read(&env.paths.config).unwrap(), cfg_once);
+    assert_eq!(lock(&env.devices.loopbacks)["lt_listen"].len(), 1);
+
+    // Replace target without --volume keeps 0.2.
+    assert_eq!(env.lt("devices passthrough lt_listen K").await, OK);
+    let cfg_k = std::fs::read_to_string(&env.paths.config).unwrap();
+    assert!(cfg_k.contains("passthrough = \"K\""), "{cfg_k}");
+    assert!(cfg_k.contains("original_volume = 0.2"), "{cfg_k}");
+
+    // Usage errors: `off --volume`, out-of-range volume -> exit 2 and nothing changed.
+    let before = std::fs::read(&env.paths.config).unwrap();
+    assert_eq!(
+        env.lt("devices passthrough lt_listen off --volume 20")
+            .await,
+        USAGE
+    );
+    assert_eq!(
+        env.lt("devices passthrough lt_listen H --volume 150").await,
+        USAGE
+    );
+    assert_eq!(std::fs::read(&env.paths.config).unwrap(), before);
+
+    // Unknown device id -> exit 1.
+    assert_eq!(env.lt("devices passthrough nope H").await, FAILED);
+
+    // List rows: linked, waiting (absent target), missing (loopback removed from server).
+    lock(&env.devices.loopbacks).get_mut("lt_listen").unwrap()[0].volume = 0.15;
+    assert_eq!(env.lt("devices list").await, OK);
+    let linked_out = env.screen.out();
+    assert!(
+        linked_out.contains("passthrough K")
+            && linked_out.contains("original 20%")
+            && linked_out.contains("volume 15%")
+            && linked_out.contains("linked"),
+        "{linked_out}"
+    );
+
+    assert_eq!(
+        env.lt("devices passthrough lt_listen absent_sink").await,
+        OK
+    );
+    assert_eq!(env.lt("devices list").await, OK);
+    assert!(env.screen.out().contains("waiting"), "{}", env.screen.out());
+
+    lock(&env.devices.loopbacks).remove("lt_listen");
+    assert_eq!(env.lt("devices list").await, OK);
+    let missing_out = env.screen.out();
+    assert!(
+        missing_out.contains("volume unknown") && missing_out.contains("missing"),
+        "{missing_out}"
+    );
+
+    // Repeated `off`: no loopback, neither field in config; setting again gets default 15%.
+    assert_eq!(env.lt("devices passthrough lt_listen off").await, OK);
+    assert_eq!(env.lt("devices passthrough lt_listen off").await, OK);
+    assert!(!lock(&env.devices.loopbacks).contains_key("lt_listen"));
+    let cfg_off = std::fs::read_to_string(&env.paths.config).unwrap();
+    assert!(
+        !cfg_off.contains("passthrough") && !cfg_off.contains("original_volume"),
+        "{cfg_off}"
+    );
+    assert_eq!(env.lt("devices passthrough lt_listen H").await, OK);
+    assert_eq!(env.lt("devices list").await, OK);
+    assert!(
+        env.screen.out().contains("original 15%"),
+        "{}",
+        env.screen.out()
+    );
+
+    // Foreign run using `lt_listen` -> exit 3 with files unchanged.
+    let before_run = std::fs::read(&env.paths.config).unwrap();
+    let lease = env
+        .host
+        .acquire_run_lease(&lt_engine::ports::RunInfo {
+            pid: std::process::id() + 1,
+            run_id: 99,
+            profile: Some("video".into()),
+            endpoints: vec!["lt_listen".into()],
+            keys: vec!["paid".into()],
+            providers: vec!["p".into()],
+        })
+        .unwrap();
+    assert_eq!(
+        env.lt("devices passthrough lt_listen off").await,
+        RUN_ELSEWHERE
+    );
+    assert_eq!(std::fs::read(&env.paths.config).unwrap(), before_run);
+    drop(lease);
+
+    // `lt keys check <name>`: verifies only that key, prints warnings, exit 0/1.
+    lock(&env.secrets.env).insert("PAID".into(), "shared".into());
+    lock(&env.secrets.env).insert("FREE".into(), "shared".into());
+    lock(&env.kind.verified).clear();
+    assert_eq!(env.lt("keys check paid").await, OK);
+    assert_eq!(lock(&env.kind.verified).len(), 1);
+    assert_eq!(env.screen.out().lines().last(), Some("paid: valid"));
+    assert!(!env.screen.out().contains("free: valid"));
+    assert!(
+        env.screen.err().contains("same key value"),
+        "{}",
+        env.screen.err()
+    );
+    assert_eq!(env.lt("keys check nope").await, FAILED);
+    assert!(
+        env.screen.err().contains("unknown key `nope`"),
+        "{}",
+        env.screen.err()
     );
 }

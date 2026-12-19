@@ -161,6 +161,10 @@ impl SpeechOutput for PacedSpeechOutput {
         Duration::from_secs_f64(seconds(pending, OUTPUT_RATE) / self.shared.base_speed)
     }
 
+    fn set_avoid(&mut self, avoid: Vec<String>) {
+        self.stream.set_avoid(avoid);
+    }
+
     fn deactivate(&mut self) {
         self.flush();
         self.stream.deactivate();
@@ -524,6 +528,7 @@ mod tests {
 
     struct NoStream;
     impl PlaybackStream for NoStream {
+        fn set_avoid(&mut self, _: Vec<String>) {}
         fn deactivate(&mut self) {}
     }
 

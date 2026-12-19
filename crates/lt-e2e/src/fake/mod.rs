@@ -150,6 +150,12 @@ pub enum Behavior {
     },
     /// Translates with every answer message sent this much later.
     Delay(Duration),
+    /// Acknowledges setup immediately, translates normally for `after_frames` input frames,
+    /// then keeps reading input without sending any answer audio for `duration`, then resumes.
+    HoldAnswers {
+        after_frames: u32,
+        duration: Duration,
+    },
     /// At the first loud frame sends an output transcription containing the received key
     /// value, then an error frame whose message contains it.
     EchoKey,
@@ -614,6 +620,8 @@ struct State {
     key_value: Option<String>,
     /// When [`After::Pause`] drops the session unless another loud frame comes.
     drop_at: Option<tokio::time::Instant>,
+    /// When [`Behavior::HoldAnswers`] stops withholding answers.
+    hold_until: Option<Duration>,
 }
 
 impl State {
@@ -708,6 +716,7 @@ async fn run_session(
         echoed: false,
         key_value,
         drop_at: None,
+        hold_until: None,
     };
     if !answer_setup(&mut state, &shared) {
         return;
@@ -888,9 +897,18 @@ fn on_frame(state: &mut State, shared: &Arc<Shared>, pcm: &[i16]) -> bool {
             );
             go_away_end(state, shared, end, marker);
         }
+        Behavior::HoldAnswers {
+            after_frames,
+            duration,
+        } if state.frames == after_frames => {
+            state.hold_until = Some(mono() + duration);
+        }
         _ => {}
     }
     if !state.acknowledged || state.draining || rms < analysis::LOUD_RMS {
+        return true;
+    }
+    if state.hold_until.is_some_and(|until| mono() < until) {
         return true;
     }
     if let Behavior::Drop {

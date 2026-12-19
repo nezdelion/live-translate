@@ -20,13 +20,20 @@ translator speaks into it.
 ```sh
 lt devices add-speaker video_in --description Video-In --persist
 lt devices add-mic call_mic --description Translated-Mic
+lt devices passthrough video_in alsa_output.usb-headset --volume 15
+lt devices passthrough call_mic alsa_input.usb-mic
 lt devices list
 ```
 
 `--persist` recreates the device when the audio server restarts (it writes
 `~/.config/pipewire/pipewire-pulse.conf.d/live-translate-devices.conf`); without it the device
-lives until the next restart and is recreated when a profile starts. `lt devices list` also
-shows the audio endpoints of the system, which are the names `--from` and `--out` accept.
+lives until the next restart and is recreated when a profile starts. `lt devices passthrough` routes a device's original audio through the audio server to a named sink
+(for a speaker) or from a named source (for a mic), waiting if the target endpoint is currently
+absent. It runs at `--volume <percent>` (default 15% for a speaker, 0% for a mic) while
+translating, and returns to 100% when translation stops or is lost (after a crash, the last volume
+remains until restored by the next `lt run`); pass `off` to disable it.
+`lt devices list` shows current passthrough status and volume as well as the system's audio
+endpoints, which are the names `--from` and `--out` accept.
 
 ### Providers and keys
 
@@ -38,6 +45,7 @@ lt keys add work --tier paid
 lt keys add trial --tier free --env GEMINI_API_KEY_FREE
 lt keys list
 lt keys check
+lt keys check work
 ```
 
 `lt keys add` reads the value from a hidden prompt (or from stdin when piped, for example

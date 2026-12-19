@@ -76,7 +76,7 @@ mod signal;
 
 use std::time::{Duration, Instant};
 
-pub use audio::{AudioServer, Player, Recorder};
+pub use audio::{AudioServer, PassthroughStream, Player, Recorder, StreamKind};
 pub use fake::{Behavior, Fake, Script};
 pub use keyring::Keyring;
 pub use proc::{Done, FirstSignal, Input, Line, Proc};

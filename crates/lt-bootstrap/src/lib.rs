@@ -100,6 +100,7 @@ pub fn engine(locations: &Locations) -> Result<EngineHandle, String> {
         outputs: Arc::new(PacedOutputFactory::new(audio.clone())),
         audio,
         devices: lt_platform::devices(&locations.config_home),
+        passthrough: lt_platform::passthrough(&locations.config_home),
         host: lt_platform::host(locations.runtime_dir.clone()),
         secrets: Arc::new(KeyringSecretStore::system()),
         kinds,

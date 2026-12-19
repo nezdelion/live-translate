@@ -12,6 +12,8 @@ use crate::signal::{SLOT_FREQS, SLOT_SECS};
 pub const PRESENT_MIN: f64 = 0.05;
 /// A band counts as absent below this level (about -46 dBFS).
 pub const ABSENT_MAX: f64 = 0.005;
+/// Amplitude-ratio tolerance relative to the 100% reference level.
+pub const RATIO_TOLERANCE: f64 = 0.02;
 /// Every 5 ms block of silence stays below this RMS.
 pub const SILENCE_RMS_MAX: f64 = 0.003;
 /// A 5 ms block is loud at this RMS or above.
@@ -90,6 +92,75 @@ pub fn check_bands(
             .find(|&(_, l)| l >= ABSENT_MAX)
         {
             return Err(format!("{hz} Hz present at {:.2} s (level {l:.4})", at(i)));
+        }
+    }
+    Ok(())
+}
+
+/// Mean amplitude of `hz` across 50 ms windows of a 100% reference recording. Fails when
+/// the reference is shorter than 50 ms or any window is weaker than [`PRESENT_MIN`].
+pub fn reference_level(pcm: &[i16], rate: u32, hz: f64) -> Result<f64, String> {
+    let levels = band_levels(pcm, rate, hz);
+    if levels.is_empty() {
+        return Err(format!(
+            "missing reference for {hz} Hz: {} samples (< 50 ms)",
+            pcm.len()
+        ));
+    }
+    if let Some((i, l)) = levels
+        .iter()
+        .copied()
+        .enumerate()
+        .find(|&(_, l)| l < PRESENT_MIN)
+    {
+        return Err(format!(
+            "weak reference for {hz} Hz at {:.2} s (level {l:.4} < {PRESENT_MIN})",
+            i as f64 * BAND_WINDOW_SECS
+        ));
+    }
+    Ok(levels.iter().sum::<f64>() / levels.len() as f64)
+}
+
+/// Checks that every 50 ms window's amplitude of `hz` matches `expected_ratio` of
+/// `reference` within ±[`RATIO_TOLERANCE`], or stays at or below [`ABSENT_MAX`] full scale
+/// when `expected_ratio` is 0. Fails on a weak or missing `reference`.
+pub fn check_amplitude_ratio(
+    pcm: &[i16],
+    rate: u32,
+    hz: f64,
+    reference: f64,
+    expected_ratio: f64,
+) -> Result<(), String> {
+    if !reference.is_finite() || reference < PRESENT_MIN {
+        return Err(format!(
+            "weak or missing reference for {hz} Hz ({reference:.4} < {PRESENT_MIN})"
+        ));
+    }
+    if !expected_ratio.is_finite() || !(0.0..=1.0).contains(&expected_ratio) {
+        return Err(format!("invalid expected ratio {expected_ratio}"));
+    }
+    let levels = band_levels(pcm, rate, hz);
+    if levels.is_empty() {
+        return Err(format!(
+            "too short for an amplitude-ratio check: {} samples",
+            pcm.len()
+        ));
+    }
+    for (i, l) in levels.into_iter().enumerate() {
+        let t = i as f64 * BAND_WINDOW_SECS;
+        if expected_ratio == 0.0 {
+            if l > ABSENT_MAX {
+                return Err(format!(
+                    "{hz} Hz at {t:.2} s exceeded 0% ceiling: level {l:.4} > {ABSENT_MAX}"
+                ));
+            }
+        } else {
+            let ratio = l / reference;
+            if (ratio - expected_ratio).abs() > RATIO_TOLERANCE {
+                return Err(format!(
+                    "{hz} Hz at {t:.2} s had ratio {ratio:.4} (expected {expected_ratio:.4} ± {RATIO_TOLERANCE}, level {l:.4}, ref {reference:.4})"
+                ));
+            }
         }
     }
     Ok(())
@@ -348,5 +419,36 @@ mod tests {
         ] {
             assert!(match_slots(&played, &parts).is_err(), "{what}");
         }
+    }
+
+    #[test]
+    fn amplitude_ratio_checks_levels_and_rejects_bad_reference() {
+        let full = Signal::new().mix(&[(440.0, 0.3)], 0.5);
+        let steady = &full.samples()[2400..21600];
+        let ref_amp = reference_level(steady, RATE, 440.0).unwrap();
+        assert!((ref_amp - 0.3).abs() < 0.01);
+
+        for ratio in [1.0, 0.30, 0.15, 0.0] {
+            let scaled = Signal::new().mix(&[(440.0, 0.3 * ratio)], 0.5);
+            check_amplitude_ratio(&scaled.samples()[2400..21600], RATE, 440.0, ref_amp, ratio)
+                .unwrap_or_else(|e| panic!("ratio {ratio}: {e}"));
+        }
+
+        let off = Signal::new().mix(&[(440.0, 0.3 * 0.20)], 0.5);
+        assert!(
+            check_amplitude_ratio(&off.samples()[2400..21600], RATE, 440.0, ref_amp, 0.15).is_err()
+        );
+
+        let leaked = Signal::new().mix(&[(440.0, 0.01)], 0.5);
+        assert!(
+            check_amplitude_ratio(&leaked.samples()[2400..21600], RATE, 440.0, ref_amp, 0.0)
+                .is_err()
+        );
+
+        let weak = Signal::new().mix(&[(440.0, 0.01)], 0.5);
+        assert!(reference_level(&weak.samples()[2400..21600], RATE, 440.0).is_err());
+        assert!(reference_level(&[], RATE, 440.0).is_err());
+        assert!(check_amplitude_ratio(steady, RATE, 440.0, 0.01, 0.0).is_err());
+        assert!(check_amplitude_ratio(steady, RATE, 440.0, 0.0, 1.0).is_err());
     }
 }

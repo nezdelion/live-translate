@@ -1,10 +1,17 @@
 //! Managed virtual devices: config entry, persistence file and live endpoints kept consistent.
 
-use lt_core::api::{ApiError, DeviceList, DeviceStatus, Presence};
-use lt_core::config::{Config, Device, Direction};
-use lt_core::ports::{Endpoint, PlatformError, WriteOutcome};
+use lt_core::api::{
+    ApiError, DeviceList, DeviceStatus, PassthroughLink, PassthroughReason, PassthroughStatus,
+    Presence,
+};
+use lt_core::config::{Config, Device, DeviceKind, Direction, Profile};
+use lt_core::ports::{
+    Endpoint, EndpointKind, PassthroughStreamInfo, PlatformError, RunInfo, WriteOutcome,
+};
+use lt_core::validate::{check_profile_feedback, different_mic_warnings};
 
-use crate::store::{Tx, failed};
+use crate::passthrough::VOLUME_TOLERANCE;
+use crate::store::{Tx, failed, host_error};
 use crate::{Ctx, wait};
 
 fn platform(error: &PlatformError) -> ApiError {
@@ -24,18 +31,56 @@ fn presence(device: &Device, live: &[Endpoint]) -> Presence {
     }
 }
 
-fn describe(config: &Config, endpoints: Vec<Endpoint>) -> DeviceList {
+fn describe(
+    ctx: &Ctx,
+    config: &Config,
+    endpoints: Vec<Endpoint>,
+    passthroughs: &[PassthroughStreamInfo],
+    other_run: Option<&RunInfo>,
+) -> DeviceList {
+    let snap = ctx.applier.snapshot();
     let devices = config
         .devices
         .iter()
-        .map(|d| DeviceStatus {
-            device: d.clone(),
-            presence: presence(d, &endpoints),
+        .map(|d| {
+            let passthrough = d.passthrough.as_ref().map(|target| {
+                let stream = passthroughs
+                    .iter()
+                    .find(|s| s.device_id == d.id && s.target.as_deref() == Some(target.as_str()))
+                    .or_else(|| passthroughs.iter().find(|s| s.device_id == d.id));
+                let (volume, link) = match stream {
+                    Some(s) => (s.volume, s.link),
+                    None => (None, PassthroughLink::Missing),
+                };
+                let (target_volume, reason, applied, owner) = match other_run {
+                    Some(owner) => (None, None, None, Some(owner.clone())),
+                    None => match snap.get(&d.id) {
+                        Some(t) => (Some(t.target_volume), Some(t.reason), Some(t.applied), None),
+                        None => (Some(1.0), Some(PassthroughReason::NoRun), Some(true), None),
+                    },
+                };
+                PassthroughStatus {
+                    target: target.clone(),
+                    original_volume: d.effective_original_volume(),
+                    volume,
+                    target_volume,
+                    reason,
+                    applied,
+                    link,
+                    owner,
+                }
+            });
+            DeviceStatus {
+                device: d.clone(),
+                presence: presence(d, &endpoints),
+                passthrough,
+            }
         })
         .collect();
     let mut orphans: Vec<String> = endpoints
         .iter()
         .filter_map(|e| e.managed.clone())
+        .chain(passthroughs.iter().map(|p| p.device_id.clone()))
         .filter(|id| config.device(id).is_none())
         .collect();
     orphans.sort();
@@ -47,10 +92,30 @@ fn describe(config: &Config, endpoints: Vec<Endpoint>) -> DeviceList {
     }
 }
 
+fn foreign_run(ctx: &Ctx) -> Option<RunInfo> {
+    ctx.store
+        .host
+        .active_run()
+        .ok()
+        .flatten()
+        .filter(|r| r.pid != std::process::id())
+}
+
 pub(crate) fn list(ctx: &Ctx) -> Result<DeviceList, ApiError> {
     let config = ctx.store.config()?;
-    let endpoints = wait(ctx.devices.list()).map_err(|e| platform(&e))?;
-    Ok(describe(&config, endpoints))
+    let (endpoints, passthroughs) = wait(ctx.devices.observe()).map_err(|e| platform(&e))?;
+    let other = if config.devices.iter().any(|d| d.passthrough.is_some()) {
+        foreign_run(ctx)
+    } else {
+        None
+    };
+    Ok(describe(
+        ctx,
+        &config,
+        endpoints,
+        &passthroughs,
+        other.as_ref(),
+    ))
 }
 
 /// Regenerates the persistence file from the config and reports orphans.
@@ -58,8 +123,14 @@ pub(crate) fn reconcile(ctx: &Ctx) -> Result<DeviceList, ApiError> {
     let tx = ctx.store.begin()?;
     let config = tx.config()?;
     wait(ctx.devices.write_persistence(&config.devices)).map_err(|e| platform(&e))?;
-    let endpoints = wait(ctx.devices.list()).map_err(|e| platform(&e))?;
-    Ok(describe(&config, endpoints))
+    let (endpoints, passthroughs) = wait(ctx.devices.observe()).map_err(|e| platform(&e))?;
+    Ok(describe(
+        ctx,
+        &config,
+        endpoints,
+        &passthroughs,
+        tx.other_run(),
+    ))
 }
 
 /// Puts the config file back to its exact pre-operation bytes or absence.
@@ -188,13 +259,15 @@ pub(crate) fn remove(ctx: &Ctx, id: &str) -> Result<(), ApiError> {
         }
         check_active_run(&tx, id, &names)?;
     }
-    let live = wait(ctx.devices.list()).map_err(|e| platform(&e))?;
+    let (live, passthroughs) = wait(ctx.devices.observe()).map_err(|e| platform(&e))?;
     let live_managed: Vec<String> = live
         .iter()
         .filter(|e| e.managed.as_deref() == Some(id))
         .map(|e| e.name.clone())
         .collect();
-    if !in_config && live_managed.is_empty() {
+    let has_orphan_passthrough =
+        !in_config && live_managed.is_empty() && passthroughs.iter().any(|p| p.device_id == id);
+    if !in_config && live_managed.is_empty() && !has_orphan_passthrough {
         if live.iter().any(|e| e.name == id && e.managed.is_none()) {
             return Err(platform(&PlatformError::NotManaged(id.to_owned())));
         }
@@ -296,6 +369,7 @@ pub(crate) async fn ensure(
             missing.push((device, present > 0));
         }
     }
+    let created_any = !missing.is_empty();
     for (device, partial) in missing {
         if partial {
             // Partly there: rebuild it.
@@ -305,6 +379,202 @@ pub(crate) async fn ensure(
                 .map_err(|e| platform(&e))?;
         }
         ctx.devices.create(device).await.map_err(|e| platform(&e))?;
+    }
+    // Repair passthrough loopbacks of every configured device whose endpoints exist.
+    let after_live = if created_any {
+        ctx.devices.list().await.map_err(|e| platform(&e))?
+    } else {
+        live
+    };
+    let present: Vec<Device> = config
+        .devices
+        .iter()
+        .filter(|d| presence(d, &after_live) == Presence::Present)
+        .cloned()
+        .collect();
+    if !present.is_empty() {
+        ctx.passthrough
+            .sync_passthroughs(&present)
+            .await
+            .map_err(|e| platform(&e))?;
+    }
+    Ok(())
+}
+
+/// Live passthrough edit applied without restarting an active run.
+#[derive(Clone, Copy)]
+pub(crate) enum PassthroughEdit<'a> {
+    Set {
+        target: Option<&'a str>,
+        original_volume: Option<f64>,
+    },
+    Remove,
+}
+
+fn check_foreign_run_uses(tx: &Tx, device: &Device) -> Result<(), ApiError> {
+    if let Some(other) = tx.other_run() {
+        let mut names = device.endpoint_names();
+        if !names.iter().any(|n| n == &device.id) {
+            names.push(device.id.clone());
+        }
+        if other.endpoints.iter().any(|e| names.iter().any(|n| n == e)) {
+            return Err(ApiError::RunElsewhere(other.clone()));
+        }
+    }
+    Ok(())
+}
+
+fn rollback_passthrough(ctx: &Ctx, old_dev: &Device) -> Result<(), String> {
+    let restored = wait(
+        ctx.passthrough
+            .sync_passthroughs(std::slice::from_ref(old_dev)),
+    )
+    .map_err(|e| format!("restoring passthrough: {e}"))?;
+    if !restored.is_empty() && old_dev.passthrough.is_some() {
+        ctx.applier.invalidate(restored);
+    }
+    Ok(())
+}
+
+/// Applies a live passthrough set or removal without restarting an active run.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn edit_passthrough(
+    ctx: &Ctx,
+    id: &str,
+    edit: PassthroughEdit<'_>,
+) -> Result<Vec<String>, ApiError> {
+    let tx = ctx.store.begin()?;
+    let before = tx.config()?;
+    let old_dev = before
+        .device(id)
+        .ok_or_else(|| ApiError::NotFound(format!("unknown device `{id}`")))?
+        .clone();
+    check_foreign_run_uses(&tx, &old_dev)?;
+
+    let mut after = before.clone();
+    let dev = after
+        .devices
+        .iter_mut()
+        .find(|d| d.id == id)
+        .expect("checked above");
+    let new_target = match edit {
+        PassthroughEdit::Set {
+            target,
+            original_volume,
+        } => {
+            if let Some(t) = target {
+                dev.passthrough = Some(t.to_owned());
+            }
+            if dev.passthrough.is_none() {
+                return Err(failed(format!(
+                    "device `{id}` has no passthrough configured"
+                )));
+            }
+            if let Some(v) = original_volume {
+                dev.original_volume = Some(v);
+            }
+            target
+        }
+        PassthroughEdit::Remove => {
+            dev.passthrough = None;
+            dev.original_volume = None;
+            None
+        }
+    };
+    let updated_dev = dev.clone();
+    let mut warnings = Vec::new();
+    if matches!(edit, PassthroughEdit::Set { .. }) {
+        ctx.store.check(&after)?;
+        // When the target exists on the server, verify it is of the right kind.
+        if let Some(t) = new_target {
+            let live = wait(ctx.devices.list()).map_err(|e| platform(&e))?;
+            if let Some(ep) = live.iter().find(|e| e.name == t) {
+                let expected = match updated_dev.kind {
+                    DeviceKind::Speaker => EndpointKind::Sink,
+                    DeviceKind::Mic => EndpointKind::Source,
+                };
+                if ep.kind != expected {
+                    let want = match expected {
+                        EndpointKind::Sink => "sink",
+                        EndpointKind::Source => "source",
+                    };
+                    return Err(failed(format!("passthrough target `{t}` is not a {want}")));
+                }
+            }
+        }
+        // Check feedback loop and different-mic warning against this engine's active run.
+        if let Some(active) = ctx.active_routing.lock().expect("active routing").clone() {
+            let profile = Profile {
+                name: "running".into(),
+                directions: active.directions,
+            };
+            let loops = check_profile_feedback(&after, &profile, active.default_route.as_deref());
+            if let Some(msg) = loops.into_iter().next() {
+                return Err(failed(msg));
+            }
+            if new_target.is_some() {
+                for (_, msg) in
+                    different_mic_warnings(&after, &profile, active.default_route.as_deref())
+                {
+                    warnings.push(msg);
+                }
+            }
+        }
+    }
+
+    let changed_ids = match wait(
+        ctx.passthrough
+            .sync_passthroughs(std::slice::from_ref(&updated_dev)),
+    ) {
+        Ok(ids) => ids,
+        Err(e) => {
+            let msg = match rollback_passthrough(ctx, &old_dev) {
+                Ok(()) => e.to_string(),
+                Err(rb) => format!("{e}; rollback failed: {rb}"),
+            };
+            return Err(failed(msg));
+        }
+    };
+    let graph_changed = !changed_ids.is_empty();
+    let config_changed = after != before;
+    if !config_changed && !graph_changed {
+        return Ok(warnings);
+    }
+    if config_changed && let Err(e) = save(ctx, &tx, &before, &after) {
+        if graph_changed {
+            let msg = match rollback_passthrough(ctx, &old_dev) {
+                Ok(()) => e.to_string(),
+                Err(rb) => format!("{e}; rollback failed: {rb}"),
+            };
+            return Err(failed(msg));
+        }
+        return Err(e);
+    }
+    let recreated = if graph_changed && updated_dev.passthrough.is_some() {
+        changed_ids
+    } else {
+        Vec::new()
+    };
+    ctx.notify_changed(after, None, recreated);
+    Ok(warnings)
+}
+
+/// Restores every managed passthrough stream to 100% under the state lock when no run is
+/// active (an unreadable run lease counts as active and changes nothing). Creates no files.
+pub(crate) fn restore_passthrough(ctx: &Ctx) -> Result<(), ApiError> {
+    let _guard = ctx.store.host.state_lock().map_err(host_error)?;
+    match ctx.store.host.active_run() {
+        Ok(None) => {}
+        // Active run (here or in another process) or unreadable lease: touch nothing.
+        Ok(Some(_)) | Err(_) => return Ok(()),
+    }
+    let Ok(volumes) = wait(ctx.passthrough.get_volumes()) else {
+        return Ok(());
+    };
+    for (id, vol) in volumes {
+        if (vol - 1.0).abs() > VOLUME_TOLERANCE {
+            let _ = wait(ctx.passthrough.set_volume(&id, 1.0));
+        }
     }
     Ok(())
 }

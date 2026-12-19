@@ -400,6 +400,8 @@ async fn device_key_and_settings_commands() {
         kind: DeviceKind::Speaker,
         description: "Extra".into(),
         persist: true,
+        passthrough: None,
+        original_volume: None,
     };
     assert!(h.engine.add_device(device).await.is_err());
     assert_eq!(h.config_text(), before);
@@ -565,6 +567,8 @@ async fn m10_backing_sink_name_conflict_leaves_both_files_untouched() {
                 kind: DeviceKind::Mic,
                 description: "Translator".into(),
                 persist: true,
+                passthrough: None,
+                original_volume: None,
             })
             .await
             .unwrap_err();
@@ -922,6 +926,8 @@ async fn r19_microphone_source_creation_failure_restores_persistence_bytes() {
             kind: DeviceKind::Mic,
             description: "Translator".into(),
             persist: true,
+            passthrough: None,
+            original_volume: None,
         }).await.unwrap_err();
         assert!(error.to_string().contains("injected microphone source failure"), "{error}");
         assert_eq!(h.devices.names(), Vec::<String>::new());
@@ -958,6 +964,8 @@ async fn r19_refused_persistence_write_leaves_a_user_file_in_place() {
             kind: DeviceKind::Mic,
             description: "Translator".into(),
             persist: true,
+            passthrough: None,
+            original_volume: None,
         })
         .await
         .unwrap_err();
@@ -974,4 +982,52 @@ async fn r19_refused_persistence_write_leaves_a_user_file_in_place() {
         std::fs::read_to_string(&user_file).unwrap(),
         "pulse.cmd = [ ]\n"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropping_every_handle_ends_the_actor() {
+    let h = Harness::new(Some(CONFIG));
+    let devices = h.devices.clone();
+    drop(h);
+    let ended = timeout(Duration::from_secs(5), async {
+        while std::sync::Arc::strong_count(&devices) > 1 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "engine tasks still hold the device backend");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn teardown_waits_for_capture_drop_before_releasing_lease() {
+    let h = harness();
+    let (dropping, release_drop) = h.audio.gate_capture_drop();
+    let (at_release, mut observed) = tokio::sync::oneshot::channel();
+    let audio = h.audio.clone();
+    h.host.on_lease_release(move || {
+        let _ = at_release.send(audio.feed("video_in").is_closed());
+    });
+
+    h.engine
+        .start(StartRequest::Profile("video".into()))
+        .await
+        .unwrap();
+    h.engine.stop().await;
+
+    timeout(Duration::from_secs(2), dropping)
+        .await
+        .expect("capture drop entered")
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        observed.try_recv().is_err(),
+        "run lease was released before capture finished closing"
+    );
+
+    release_drop.send(()).unwrap();
+    let capture_closed = timeout(Duration::from_secs(2), observed)
+        .await
+        .expect("run lease released after capture drop")
+        .unwrap();
+    assert!(capture_closed, "capture must be closed at lease release");
 }

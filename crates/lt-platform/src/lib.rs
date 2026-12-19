@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use lt_core::ports::{AudioBackend, DeviceBackend, HostServices};
+use lt_core::ports::{AudioBackend, DeviceBackend, HostServices, PassthroughControl};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -34,6 +34,19 @@ pub fn audio() -> Arc<dyn AudioBackend> {
 /// Virtual devices; `config_dir` is the user's config base (`XDG_CONFIG_HOME` on Linux),
 /// where the audio server's persistence file lives.
 pub fn devices(config_dir: &Path) -> Arc<dyn DeviceBackend> {
+    #[cfg(target_os = "linux")]
+    return Arc::new(linux::devices::PactlDevices::new(
+        linux::devices::persistence_path(config_dir),
+    ));
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = config_dir;
+        Arc::new(stub::StubDevices)
+    }
+}
+
+/// Passthrough loopback and volume control on the audio server.
+pub fn passthrough(config_dir: &Path) -> Arc<dyn PassthroughControl> {
     #[cfg(target_os = "linux")]
     return Arc::new(linux::devices::PactlDevices::new(
         linux::devices::persistence_path(config_dir),

@@ -2,6 +2,7 @@ mod direction;
 mod engine;
 mod harness;
 mod lease;
+mod passthrough;
 mod resolve;
 mod store;
 

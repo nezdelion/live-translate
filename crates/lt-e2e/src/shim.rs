@@ -176,10 +176,7 @@ pub fn main(dir: &Path, tool: &str, args: &[String]) -> i32 {
         return REFUSED;
     }
     let op = if tool == "pactl" {
-        args.iter()
-            .find(|a| !a.starts_with('-'))
-            .cloned()
-            .unwrap_or_default()
+        pactl_op(args)
     } else {
         tool.to_owned()
     };
@@ -235,6 +232,18 @@ pub fn main(dir: &Path, tool: &str, args: &[String]) -> i32 {
     call.code.expect("set")
 }
 
+/// Extracts the `pactl` subcommand, skipping a leading `-f json` format option.
+fn pactl_op(args: &[String]) -> String {
+    let rest = match args {
+        [f, fmt, tail @ ..] if f == "-f" && fmt == "json" => tail,
+        _ => args,
+    };
+    rest.iter()
+        .find(|a| !a.starts_with('-'))
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// Allowlist of `pactl` and `pw-dump` invocations that `lt` and the harness make.
 /// Rejecting all other forms (including any option flags or abbreviated options) ensures
 /// arguments can never override the server from the environment.
@@ -242,6 +251,9 @@ fn allowed_args(tool: &str, args: &[String]) -> bool {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match (tool, args.as_slice()) {
         ("pw-dump", []) | ("pactl", ["info"]) => true,
+        ("pactl", ["-f", "json", "list", kind]) => {
+            matches!(*kind, "sink-inputs" | "source-outputs" | "modules")
+        }
         ("pactl", ["load-module", module, rest @ ..]) => {
             !module.is_empty()
                 && !module.starts_with('-')
@@ -249,6 +261,13 @@ fn allowed_args(tool: &str, args: &[String]) -> bool {
                 && rest.iter().all(|a| !a.starts_with('-'))
         }
         ("pactl", ["unload-module", index]) => index.parse::<u64>().is_ok(),
+        ("pactl", ["set-sink-input-volume", index, factor]) => {
+            index.parse::<u64>().is_ok()
+                && !factor.starts_with('-')
+                && factor
+                    .parse::<f64>()
+                    .is_ok_and(|v| v.is_finite() && v >= 0.0)
+        }
         _ => false,
     }
 }
@@ -266,4 +285,56 @@ fn append(dir: &Path, call: &Call) {
         .open(dir.join("calls.jsonl"))
         .and_then(|mut f| f.write_all(&line))
         .expect("shim log");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|i| (*i).to_owned()).collect()
+    }
+
+    #[test]
+    fn allowlist_and_op_for_passthrough_commands() {
+        assert!(allowed_args(
+            "pactl",
+            &s(&[
+                "load-module",
+                "module-loopback",
+                "source=a.monitor",
+                "sink=b",
+                "latency_msec=30",
+            ])
+        ));
+        assert!(allowed_args(
+            "pactl",
+            &s(&["set-sink-input-volume", "42", "0.150000"])
+        ));
+        for kind in ["sink-inputs", "source-outputs", "modules"] {
+            let args = s(&["-f", "json", "list", kind]);
+            assert!(allowed_args("pactl", &args), "{kind}");
+            assert_eq!(pactl_op(&args), "list");
+        }
+        assert_eq!(
+            pactl_op(&s(&["set-sink-input-volume", "42", "1.0"])),
+            "set-sink-input-volume"
+        );
+    }
+
+    #[test]
+    fn allowlist_rejects_foreign_server_and_bad_args() {
+        for bad in [
+            s(&["-s", "unix:/tmp/x", "info"]),
+            s(&["-f", "json", "-s", "unix:/tmp/x", "list", "sink-inputs"]),
+            s(&["-f", "text", "list", "sink-inputs"]),
+            s(&["-f", "json", "list", "sinks"]),
+            s(&["set-sink-input-volume", "42", "15%"]),
+            s(&["set-sink-input-volume", "42", "-0.1"]),
+            s(&["set-sink-input-volume", "42", "NaN"]),
+            s(&["set-sink-input-volume", "abc", "1.0"]),
+        ] {
+            assert!(!allowed_args("pactl", &bad), "{bad:?}");
+        }
+    }
 }

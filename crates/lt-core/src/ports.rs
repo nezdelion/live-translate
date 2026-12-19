@@ -8,6 +8,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+use crate::api::PassthroughLink;
 use crate::audio::Chunk;
 use crate::config::Device;
 use crate::credential::Credential;
@@ -91,6 +92,8 @@ pub enum PlaybackEvent {
 }
 
 pub trait PlaybackStream: Send {
+    /// Updates the sink names a `PlaybackTarget::Default` stream must avoid routing to.
+    fn set_avoid(&mut self, avoid: Vec<String>);
     /// Disconnects without draining audio queued in the audio server.
     fn deactivate(&mut self);
 }
@@ -132,6 +135,8 @@ pub trait SpeechOutput: Send {
     fn cancel_turn(&self, turn: u64);
     /// Pending playback time at base speed.
     fn backlog(&self) -> Duration;
+    /// Updates the sink names a default-output stream must avoid routing to.
+    fn set_avoid(&mut self, avoid: Vec<String>);
     /// Drops all unplayed audio at once and disconnects without draining the audio server.
     fn deactivate(&mut self);
 }
@@ -162,6 +167,10 @@ pub enum EndpointKind {
 pub trait DeviceBackend: Send + Sync {
     /// All sinks and sources, without sink monitors.
     async fn list(&self) -> Result<Vec<Endpoint>, PlatformError>;
+    /// Lists endpoints and any managed passthrough loopbacks from a single audio-server snapshot.
+    async fn observe(&self) -> Result<(Vec<Endpoint>, Vec<PassthroughStreamInfo>), PlatformError>;
+    /// Current default audio sink name on the server, if known.
+    async fn default_sink(&self) -> Result<Option<String>, PlatformError>;
     /// Creates the endpoints of `device`: a sink `<id>`, or for a microphone the playback
     /// sink `<id>_play` and the source `<id>`. Nothing is left behind on failure.
     async fn create(&self, device: &Device) -> Result<(), PlatformError>;
@@ -175,6 +184,35 @@ pub trait DeviceBackend: Send + Sync {
     async fn snapshot_persistence(&self) -> Result<Option<Vec<u8>>, PlatformError>;
     /// Restores the persistence file to an earlier snapshot (`None` removes it).
     async fn restore_persistence(&self, bytes: Option<&[u8]>) -> Result<(), PlatformError>;
+}
+
+// ---------------------------------------------------------------- passthrough
+
+/// One managed passthrough loopback observed on the audio server.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PassthroughStreamInfo {
+    /// Managed device id (`live-translate.managed`).
+    pub device_id: String,
+    /// Target endpoint name the loopback is configured for (`target.object`).
+    pub target: Option<String>,
+    /// Current linear amplitude (0.0-1.0) of the sink input.
+    pub volume: Option<f64>,
+    /// Whether the loopback is linked to its target, waiting for it, or missing.
+    pub link: PassthroughLink,
+}
+
+/// Manages audio-server passthrough loopbacks and their volumes.
+#[async_trait]
+pub trait PassthroughControl: Send + Sync {
+    /// Makes the server's passthrough loopbacks for `devices` match their config in a single
+    /// snapshot: creates missing loopbacks, replaces ones with a different target, unloads
+    /// duplicates or removes all when `device.passthrough` is `None`. Leaves a waiting loopback
+    /// with matching target alone. Returns the ids of devices whose server loopbacks changed.
+    async fn sync_passthroughs(&self, devices: &[Device]) -> Result<Vec<String>, PlatformError>;
+    /// Sets the linear amplitude volume (0.0-1.0) of `device_id`'s passthrough stream.
+    async fn set_volume(&self, device_id: &str, volume: f64) -> Result<(), PlatformError>;
+    /// Reads the current linear amplitude volume (0.0-1.0) of every managed passthrough stream.
+    async fn get_volumes(&self) -> Result<Vec<(String, f64)>, PlatformError>;
 }
 
 // ---------------------------------------------------------------- host services

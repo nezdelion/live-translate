@@ -10,13 +10,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use lt_core::Credential;
+use lt_core::api::PassthroughLink;
 use lt_core::audio::{CHUNK_SAMPLES, Chunk};
 use lt_core::config::{Device, DeviceKind, Provider};
 use lt_core::ports::{
     AudioBackend, BlockSource, CaptureEvent, CaptureStream, DeviceBackend, Endpoint, EndpointKind,
-    Guard, HostError, HostServices, Origin, OutputEvent, OutputEvents, PlatformError,
-    PlaybackEvents, PlaybackStream, PlaybackTarget, Resolved, RunInfo, RunLease, SecretError,
-    SecretStore, SpeechOutput, SpeechOutputFactory, WriteOutcome,
+    Guard, HostError, HostServices, Origin, OutputEvent, OutputEvents, PassthroughControl,
+    PassthroughStreamInfo, PlatformError, PlaybackEvents, PlaybackStream, PlaybackTarget, Resolved,
+    RunInfo, RunLease, SecretError, SecretStore, SpeechOutput, SpeechOutputFactory, WriteOutcome,
 };
 use lt_core::provider::{
     Capabilities, Connected, Endpoints, ProviderError, ProviderErrorKind, ProviderKind,
@@ -49,6 +50,7 @@ pub enum Connect {
 pub struct SessionFaults {
     pub hang_send: AtomicBool,
     pub hang_close: AtomicBool,
+    pub close_entered: AtomicBool,
     send_gate: Mutex<Option<OpenGate>>,
 }
 
@@ -207,6 +209,7 @@ impl TranslatorSession for FakeSession {
     }
 
     async fn close(&mut self) {
+        self.faults.close_entered.store(true, Ordering::SeqCst);
         self.maybe_hang(&self.faults.hang_close).await;
         self.closed.store(true, Ordering::SeqCst);
     }
@@ -363,6 +366,7 @@ pub fn retryable() -> ProviderError {
 // ---------------------------------------------------------------- audio
 
 type OpenGate = (oneshot::Sender<()>, oneshot::Receiver<()>);
+type DropGate = (oneshot::Sender<()>, std::sync::mpsc::Receiver<()>);
 type OpenHook = Box<dyn FnOnce(&mpsc::UnboundedSender<CaptureEvent>) + Send>;
 
 #[derive(Default)]
@@ -371,6 +375,7 @@ pub struct FakeAudio {
     pub feeds: Mutex<HashMap<String, mpsc::UnboundedSender<CaptureEvent>>>,
     pub hang_open: AtomicBool,
     open_gate: Mutex<Option<OpenGate>>,
+    drop_gate: Mutex<Option<DropGate>>,
     open_hook: Mutex<Option<OpenHook>>,
 }
 
@@ -380,6 +385,15 @@ impl FakeAudio {
         let (entered, wait) = oneshot::channel();
         let (release, gate) = oneshot::channel();
         *lock(&self.open_gate) = Some((entered, gate));
+        (wait, release)
+    }
+
+    /// Signals that the next capture's `Drop` was entered, then blocks until released.
+    /// Drive this from a multi-thread runtime so teardown can continue on other workers.
+    pub fn gate_capture_drop(&self) -> (oneshot::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (entered, wait) = oneshot::channel();
+        let (release, gate) = std::sync::mpsc::channel();
+        *lock(&self.drop_gate) = Some((entered, gate));
         (wait, release)
     }
 
@@ -399,12 +413,24 @@ impl FakeAudio {
     }
 }
 
-struct FakeCapture(mpsc::UnboundedReceiver<CaptureEvent>);
+struct FakeCapture {
+    rx: mpsc::UnboundedReceiver<CaptureEvent>,
+    drop_gate: Option<DropGate>,
+}
+
+impl Drop for FakeCapture {
+    fn drop(&mut self) {
+        if let Some((entered, gate)) = self.drop_gate.take() {
+            let _ = entered.send(());
+            let _ = gate.recv();
+        }
+    }
+}
 
 #[async_trait]
 impl CaptureStream for FakeCapture {
     async fn next(&mut self) -> Option<CaptureEvent> {
-        self.0.recv().await
+        self.rx.recv().await
     }
 }
 
@@ -425,7 +451,8 @@ impl AudioBackend for FakeAudio {
             hook(&tx);
         }
         lock(&self.feeds).insert(endpoint.to_owned(), tx);
-        Ok(Box::new(FakeCapture(rx)))
+        let drop_gate = lock(&self.drop_gate).take();
+        Ok(Box::new(FakeCapture { rx, drop_gate }))
     }
 
     async fn open_playback(
@@ -469,6 +496,7 @@ pub struct FakeOutputs {
     reports: Mutex<Vec<OutputEvents>>,
     pub default_sink: Mutex<Option<String>>,
     pub routes: Mutex<Vec<Option<String>>>,
+    pub avoids: Mutex<Vec<Arc<Mutex<Vec<String>>>>>,
 }
 
 impl FakeOutputs {
@@ -484,25 +512,37 @@ impl FakeOutputs {
     pub fn count(&self) -> usize {
         lock(&self.opened).len()
     }
+
+    pub fn avoid(&self, index: usize) -> Vec<String> {
+        lock(&lock(&self.avoids)[index]).clone()
+    }
 }
 
-pub struct FakeOutput(pub Arc<Mutex<Vec<Played>>>);
+pub struct FakeOutput {
+    pub log: Arc<Mutex<Vec<Played>>>,
+    pub avoid: Arc<Mutex<Vec<String>>>,
+}
 
 impl SpeechOutput for FakeOutput {
     fn push(&self, turn: u64, pcm: &[i16]) {
-        lock(&self.0).push(Played::Push(turn, pcm[0]));
+        if let Some(&first) = pcm.first() {
+            lock(&self.log).push(Played::Push(turn, first));
+        }
     }
     fn end_turn(&self, turn: u64) {
-        lock(&self.0).push(Played::End(turn));
+        lock(&self.log).push(Played::End(turn));
     }
     fn cancel_turn(&self, turn: u64) {
-        lock(&self.0).push(Played::Cancel(turn));
+        lock(&self.log).push(Played::Cancel(turn));
     }
     fn backlog(&self) -> Duration {
         Duration::ZERO
     }
+    fn set_avoid(&mut self, avoid: Vec<String>) {
+        *lock(&self.avoid) = avoid;
+    }
     fn deactivate(&mut self) {
-        lock(&self.0).push(Played::Deactivate);
+        lock(&self.log).push(Played::Deactivate);
     }
 }
 
@@ -515,31 +555,47 @@ impl SpeechOutputFactory for FakeOutputs {
         report: OutputEvents,
     ) -> Result<Box<dyn SpeechOutput>, PlatformError> {
         let log = Arc::new(Mutex::new(Vec::new()));
-        let route = match target {
-            PlaybackTarget::Endpoint(name) => Some(name.clone()),
-            PlaybackTarget::Default { .. } => lock(&self.default_sink).clone(),
+        let (route, initial_avoid) = match target {
+            PlaybackTarget::Endpoint(name) => (Some(name.clone()), Vec::new()),
+            PlaybackTarget::Default { avoid } => (lock(&self.default_sink).clone(), avoid.clone()),
         };
+        let avoid = Arc::new(Mutex::new(initial_avoid));
         if let Some(name) = &route {
             report(OutputEvent::Routed(name.clone()));
         }
         lock(&self.routes).push(route);
         lock(&self.reports).push(report);
         lock(&self.opened).push(log.clone());
-        Ok(Box::new(FakeOutput(log)))
+        lock(&self.avoids).push(avoid.clone());
+        Ok(Box::new(FakeOutput { log, avoid }))
     }
 }
 
 // ---------------------------------------------------------------- devices
 
+#[derive(Clone, Debug)]
+pub struct FakeLoopback {
+    pub target: String,
+    pub volume: f64,
+    pub link: PassthroughLink,
+}
+
 #[derive(Default)]
 pub struct FakeDevices {
     pub live: Mutex<Vec<Endpoint>>,
+    pub loopbacks: Mutex<HashMap<String, Vec<FakeLoopback>>>,
     pub persisted: Mutex<Option<Vec<String>>>,
     /// Optional on-disk persistence destination, using the real file writer.
     pub persistence_dir: Mutex<Option<PathBuf>>,
     pub fail_persistence: AtomicBool,
     pub fail_create: AtomicBool,
     pub fail_mic_source: AtomicBool,
+    pub fail_loopback: AtomicBool,
+    pub fail_set_volume: AtomicBool,
+    pub fail_set_volume_once: AtomicBool,
+    pub hang_set_volume: AtomicBool,
+    pub set_volume_calls: Mutex<Vec<(String, f64)>>,
+    set_volume_gate: Mutex<Option<OpenGate>>,
 }
 
 impl FakeDevices {
@@ -556,12 +612,57 @@ impl FakeDevices {
     pub fn names(&self) -> Vec<String> {
         lock(&self.live).iter().map(|e| e.name.clone()).collect()
     }
+
+    /// Holds the next `set_volume` call once it starts until the returned sender fires.
+    pub fn gate_set_volume(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered, wait) = oneshot::channel();
+        let (release, gate) = oneshot::channel();
+        *lock(&self.set_volume_gate) = Some((entered, gate));
+        (wait, release)
+    }
+
+    /// Current linear volume of `device_id`'s passthrough, if present.
+    pub fn passthrough_volume(&self, device_id: &str) -> Option<f64> {
+        lock(&self.loopbacks)
+            .get(device_id)
+            .and_then(|v| v.first())
+            .map(|l| l.volume)
+    }
+
+    fn link_for(&self, target: &str) -> PassthroughLink {
+        if lock(&self.live).iter().any(|e| e.name == target) {
+            PassthroughLink::Linked
+        } else {
+            PassthroughLink::Waiting
+        }
+    }
 }
 
 #[async_trait]
 impl DeviceBackend for FakeDevices {
     async fn list(&self) -> Result<Vec<Endpoint>, PlatformError> {
         Ok(lock(&self.live).clone())
+    }
+
+    async fn observe(&self) -> Result<(Vec<Endpoint>, Vec<PassthroughStreamInfo>), PlatformError> {
+        let endpoints = lock(&self.live).clone();
+        let loopbacks = lock(&self.loopbacks);
+        let mut passthroughs = Vec::new();
+        for (device_id, list) in loopbacks.iter() {
+            for lb in list {
+                passthroughs.push(PassthroughStreamInfo {
+                    device_id: device_id.clone(),
+                    target: Some(lb.target.clone()),
+                    volume: Some(lb.volume),
+                    link: lb.link,
+                });
+            }
+        }
+        Ok((endpoints, passthroughs))
+    }
+
+    async fn default_sink(&self) -> Result<Option<String>, PlatformError> {
+        Ok(None)
     }
 
     async fn create(&self, device: &Device) -> Result<(), PlatformError> {
@@ -593,17 +694,36 @@ impl DeviceBackend for FakeDevices {
                 managed: Some(device.id.clone()),
             });
         }
+        drop(live);
+        if let Some(target) = &device.passthrough {
+            if self.fail_loopback.load(Ordering::SeqCst) {
+                lock(&self.live).retain(|e| e.managed.as_deref() != Some(device.id.as_str()));
+                return Err(PlatformError::Failed(
+                    "injected passthrough loopback failure".into(),
+                ));
+            }
+            let link = self.link_for(target);
+            lock(&self.loopbacks).insert(
+                device.id.clone(),
+                vec![FakeLoopback {
+                    target: target.clone(),
+                    volume: 1.0,
+                    link,
+                }],
+            );
+        }
         Ok(())
     }
 
     async fn remove(&self, id: &str) -> Result<bool, PlatformError> {
+        let removed_lb = lock(&self.loopbacks).remove(id).is_some();
         let mut live = lock(&self.live);
         if live.iter().any(|e| e.name == id && e.managed.is_none()) {
             return Err(PlatformError::NotManaged(id.into()));
         }
         let before = live.len();
         live.retain(|e| e.managed.as_deref() != Some(id));
-        Ok(live.len() != before)
+        Ok(live.len() != before || removed_lb)
     }
 
     async fn check_persistence(&self) -> Result<(), PlatformError> {
@@ -673,6 +793,77 @@ impl DeviceBackend for FakeDevices {
             }
         });
         Ok(())
+    }
+}
+
+#[async_trait]
+impl PassthroughControl for FakeDevices {
+    async fn sync_passthroughs(&self, devices: &[Device]) -> Result<Vec<String>, PlatformError> {
+        let mut changed = Vec::new();
+        for device in devices {
+            let Some(target) = &device.passthrough else {
+                if lock(&self.loopbacks).remove(&device.id).is_some() {
+                    changed.push(device.id.clone());
+                }
+                continue;
+            };
+            if self.fail_loopback.load(Ordering::SeqCst) {
+                return Err(PlatformError::Failed(
+                    "injected passthrough loopback failure".into(),
+                ));
+            }
+            let link = self.link_for(target);
+            let mut loopbacks = lock(&self.loopbacks);
+            if let Some(existing) = loopbacks.get(&device.id)
+                && existing.len() == 1
+                && existing[0].target == *target
+            {
+                continue;
+            }
+            loopbacks.insert(
+                device.id.clone(),
+                vec![FakeLoopback {
+                    target: target.clone(),
+                    volume: 1.0,
+                    link,
+                }],
+            );
+            changed.push(device.id.clone());
+        }
+        Ok(changed)
+    }
+
+    async fn set_volume(&self, device_id: &str, volume: f64) -> Result<(), PlatformError> {
+        if self.hang_set_volume.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        let gate = lock(&self.set_volume_gate).take();
+        if let Some((entered, gate)) = gate {
+            let _ = entered.send(());
+            let _ = gate.await;
+        }
+        lock(&self.set_volume_calls).push((device_id.to_owned(), volume));
+        if self.fail_set_volume.load(Ordering::SeqCst)
+            || self.fail_set_volume_once.swap(false, Ordering::SeqCst)
+        {
+            return Err(PlatformError::Failed("injected set_volume failure".into()));
+        }
+        let mut loopbacks = lock(&self.loopbacks);
+        let Some(list) = loopbacks.get_mut(device_id) else {
+            return Err(PlatformError::NotFound(device_id.to_owned()));
+        };
+        for lb in list.iter_mut() {
+            lb.volume = volume;
+        }
+        Ok(())
+    }
+
+    async fn get_volumes(&self) -> Result<Vec<(String, f64)>, PlatformError> {
+        let loopbacks = lock(&self.loopbacks);
+        Ok(loopbacks
+            .iter()
+            .filter_map(|(id, list)| list.first().map(|lb| (id.clone(), lb.volume)))
+            .collect())
     }
 }
 

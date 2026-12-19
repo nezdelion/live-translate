@@ -251,6 +251,23 @@ impl Recording {
         analysis::check_silent(self.span(from, to)?, RATE)
     }
 
+    /// [`analysis::reference_level`] over a time span that must be fully recorded.
+    pub fn reference_level(&self, from: Duration, to: Duration, hz: f64) -> Result<f64, String> {
+        analysis::reference_level(self.span(from, to)?, RATE, hz)
+    }
+
+    /// [`analysis::check_amplitude_ratio`] over a time span that must be fully recorded.
+    pub fn check_ratio(
+        &self,
+        from: Duration,
+        to: Duration,
+        hz: f64,
+        reference: f64,
+        expected_ratio: f64,
+    ) -> Result<(), String> {
+        analysis::check_amplitude_ratio(self.span(from, to)?, RATE, hz, reference, expected_ratio)
+    }
+
     /// Loud spans ([`analysis::loud_spans`]) as times.
     pub fn loud_spans(&self, min_gap_secs: f64) -> Vec<Range<Duration>> {
         analysis::loud_spans(&self.pcm, RATE, min_gap_secs)
