@@ -112,7 +112,7 @@ async fn capabilities_limit_profiles_voices_and_sessions() {
             .await,
     );
     assert!(message.contains("requires `source_language`"), "{message}");
-    let mut explicit = Direction::new("video_in", "ru", "kx");
+    let mut explicit = Direction::new("adhoc", "video_in", "ru", "kx");
     explicit.source_language = Some("en".into());
     h.engine.start(StartRequest::AdHoc(explicit)).await.unwrap();
     h.audio.feed("video_in").send(chunk(1, true)).unwrap();
@@ -130,7 +130,9 @@ async fn transcript_only_kind_runs_without_output() {
     );
     let mut events = h.engine.subscribe();
     h.engine
-        .start(StartRequest::AdHoc(Direction::new("video_in", "ru", "ks")))
+        .start(StartRequest::AdHoc(Direction::new(
+            "adhoc", "video_in", "ru", "ks",
+        )))
         .await
         .unwrap();
     assert_eq!(h.outputs.count(), 0);
@@ -153,7 +155,7 @@ async fn transcript_only_kind_runs_without_output() {
 #[tokio::test(flavor = "multi_thread")]
 async fn unknown_kind_is_reported_and_only_its_profiles_refuse_to_start() {
     let config = format!(
-        "{CONFIG}{KINDS}\n[[profiles]]\nname = \"lost\"\n[[profiles.directions]]\ninput = \"video_in\"\ntarget_language = \"ru\"\nkey = \"kn\"\n"
+        "{CONFIG}{KINDS}\n[[profiles]]\nname = \"lost\"\n[[profiles.directions]]\nid = \"d\"\ninput = \"video_in\"\ntarget_language = \"ru\"\nkey = \"kn\"\n"
     );
     let h = Harness::with_kinds(Some(&config), &[basic(), subs(), strict()]);
     let providers = h.engine.providers().await.unwrap();

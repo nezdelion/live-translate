@@ -28,10 +28,12 @@ description = "Call mic"
 [[profiles]]
 name = "both"
 [[profiles.directions]]
+id = "tv"
 input = "video_in"
 target_language = "ru"
 key = "paid"
 [[profiles.directions]]
+id = "call_in"
 input = "call_in"
 target_language = "en"
 key = "free"
@@ -39,6 +41,7 @@ key = "free"
 [[profiles]]
 name = "call"
 [[profiles.directions]]
+id = "call_out"
 input = "video_in"
 target_language = "ru"
 key = "paid"
@@ -86,7 +89,9 @@ async fn starts_named_last_and_ad_hoc_and_switches() {
     let second = h.engine.start(StartRequest::Last).await.unwrap();
     let third = h
         .engine
-        .start(StartRequest::AdHoc(Direction::new("call_in", "en", "free")))
+        .start(StartRequest::AdHoc(Direction::new(
+            "adhoc", "call_in", "en", "free",
+        )))
         .await
         .unwrap();
     let status = h.engine.status().await;
@@ -152,7 +157,7 @@ async fn stop_is_immediate_and_teardown_holds_the_lease_until_done() {
     let EventKind::Warning { message, .. } = warning.kind else {
         unreachable!()
     };
-    assert_eq!(message, "teardown abandoned: direction A: session close");
+    assert_eq!(message, "teardown abandoned: direction tv: session close");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -190,7 +195,7 @@ async fn status_and_stop_answer_while_adapters_hang() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn fatal_error_ends_every_direction_and_survives_an_event_flood() {
+async fn fatal_error_stops_only_its_direction_and_survives_an_event_flood() {
     let h = harness();
     let mut events = h.engine.subscribe();
     start(&h, "both").await;
@@ -204,14 +209,40 @@ async fn fatal_error_ends_every_direction_and_survives_an_event_flood() {
         }
         s.fail(fatal());
     });
-    until(|| h.kind.with_session(1, |s| s.closed.load(Ordering::SeqCst))).await;
+    // Direction `tv` goes to Error while `call_in` keeps running.
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(run) = h.engine.status().await.run
+                && run.directions[0].state == lt_core::api::DirectionState::Error
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!h.kind.with_session(1, |s| s.closed.load(Ordering::SeqCst)));
+
+    // Failing the last remaining direction ends the run with a fatal outcome.
+    h.kind.with_session(1, |s| s.fail(fatal()));
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if h.engine.status().await.run.is_none() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
 
     let outcome = h.engine.status().await.last_outcome.unwrap().outcome;
     let Outcome::Fatal(error) = outcome else {
         panic!("expected a fatal outcome, got {outcome:?}")
     };
-    assert_eq!(error.direction, Some('A'));
-    assert_eq!(error.key.as_deref(), Some("paid"));
+    assert_eq!(error.direction.as_deref(), Some("call_in"));
+    assert_eq!(error.key.as_deref(), Some("free"));
     assert_eq!(error.kind, Some(ProviderErrorKind::InvalidKey));
     assert!(matches!(events.recv().await, Some(Delivery::Lagged(_))));
 }
@@ -223,7 +254,7 @@ async fn shutdown_reports_work_abandoned_at_the_deadline() {
     speaking(&h).await;
     let report = quick(3000, h.engine.shutdown()).await;
     assert!(matches!(report.end.unwrap().outcome, Outcome::Stopped));
-    assert_eq!(report.abandoned, ["direction A: session close"]);
+    assert_eq!(report.abandoned, ["direction tv: session close"]);
     assert!(h.host.active_run().unwrap().is_none());
     assert!(h.engine.start(StartRequest::Last).await.is_err());
 }
@@ -296,7 +327,7 @@ async fn start_refuses_an_orphan_device() {
         .engine
         .start(StartRequest::AdHoc(Direction {
             output: Some("vm_play".into()),
-            ..Direction::new("vm", "en", "free")
+            ..Direction::new("adhoc", "vm", "en", "free")
         }))
         .await
         .unwrap_err()
@@ -346,17 +377,11 @@ async fn profile_changes_follow_the_running_profile() {
         .text
         .replacen("kind = \"fake\"", "kind = \"fake\"\nmodel = \"other\"", 1);
     h.engine.apply_draft(Draft { text, ..draft }).await.unwrap();
-    // The provider change restarts the run under a new id.
-    timeout(Duration::from_secs(10), async {
-        loop {
-            if h.engine.status().await.run.is_some_and(|r| r.run_id != id) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
+    // The provider change restarts the direction inside the same run.
+    until(|| h.kind.with_session(0, |s| s.closed.load(Ordering::SeqCst))).await;
+    assert_eq!(h.engine.status().await.run.unwrap().run_id, id);
+    h.audio.feed("video_in").send(chunk(1, true)).unwrap();
+    until(|| h.kind.session_count() == 2).await;
 
     h.engine.delete_profile("film").await.unwrap();
     assert!(h.engine.status().await.run.is_none());
@@ -467,7 +492,7 @@ async fn h01_fatal_setup_during_start_is_reported() {
     );
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn h02_stop_racing_completed_start_tears_down_before_releasing_lease() {
     use super::NowOrNever;
 
@@ -646,7 +671,7 @@ async fn m22_concurrent_shutdowns_receive_the_same_outcome_and_abandoned_work() 
     let (first, second) = tokio::join!(h.engine.shutdown(), other.shutdown());
     assert_eq!(first, second);
     assert_eq!(first.end.as_ref().map(|end| end.run_id), Some(id));
-    assert_eq!(first.abandoned, ["direction A: session close"]);
+    assert_eq!(first.abandoned, ["direction tv: session close"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -679,7 +704,10 @@ async fn l04_direction_lifecycle_is_visible_in_status_and_events() {
         // Take lifecycle events from a separate subscription, preserving those before RunEnded.
         let states = drain(&mut events);
         let shows = |state| {
-            states.iter().any(|e| e.run_id == Some(id) && matches!(e.kind, EventKind::State { direction: 'A', state: seen, .. } if seen == state))
+            states.iter().any(|e| {
+                e.run_id == Some(id)
+                    && matches!(&e.kind, EventKind::State { direction, state: seen, .. } if direction == "tv" && *seen == state)
+            })
         };
         observed.push((
             preparing.is_some_and(|run| {
@@ -859,7 +887,7 @@ async fn r15_shutdown_queued_at_teardown_completion_receives_the_final_report() 
             std::task::Poll::Pending => second.await,
         };
         assert_eq!(first.end.as_ref().map(|end| end.run_id), Some(id));
-        assert_eq!(first.abandoned, ["direction A: session close"]);
+        assert_eq!(first.abandoned, ["direction tv: session close"]);
         assert_eq!(
             second, first,
             "shutdown queued at teardown completion lost the report"

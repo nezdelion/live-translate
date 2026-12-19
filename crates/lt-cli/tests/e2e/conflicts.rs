@@ -63,8 +63,16 @@ fn add_sink(sb: &Sandbox, id: &str) {
 /// Editor body that appends a profile `p` with the given direction tables to the draft.
 fn profile(directions: &[String]) -> String {
     let mut text = String::from("[[profiles]]\nname = \"p\"\n");
-    for d in directions {
-        text.push_str(d);
+    for (i, d) in directions.iter().enumerate() {
+        if d.contains("\nid = ") || d.starts_with("id = ") {
+            text.push_str(d);
+        } else {
+            text.push_str(&d.replacen(
+                "[[profiles.directions]]\n",
+                &format!("[[profiles.directions]]\nid = \"d{i}\"\n"),
+                1,
+            ));
+        }
     }
     format!("cat >> \"$1\" <<'EOF'\n{text}EOF")
 }
@@ -240,20 +248,18 @@ fn profile_conflicts_are_rejected() {
             "`zz` is not supported",
         ),
         draft(
-            "no direction",
+            "duplicate direction id",
             nothing,
-            "cat >> \"$1\" <<'EOF'\n[[profiles]]\nname = \"p\"\ndirections = []\nEOF".to_owned(),
-            "one or two directions",
+            "cat >> \"$1\" <<'EOF'\n[[profiles]]\nname = \"p\"\n[[profiles.directions]]\nid = \"tv\"\ninput = \"a\"\ntarget_language = \"ru\"\nkey = \"paid\"\n[[profiles.directions]]\nid = \"tv\"\ninput = \"b\"\ntarget_language = \"en\"\nkey = \"paid\"\nEOF"
+                .to_owned(),
+            "duplicate direction id `tv`",
         ),
         draft(
-            "three directions",
+            "direction without id",
             nothing,
-            profile(&[
-                direction("a", None, ""),
-                direction("b", None, ""),
-                direction("c", None, ""),
-            ]),
-            "one or two directions",
+            "cat >> \"$1\" <<'EOF'\n[[profiles]]\nname = \"p\"\n[[profiles.directions]]\ninput = \"a\"\ntarget_language = \"ru\"\nkey = \"paid\"\nEOF"
+                .to_owned(),
+            "missing field `id`",
         ),
         draft(
             "a draft that adds a device",

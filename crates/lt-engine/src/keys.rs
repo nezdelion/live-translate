@@ -266,14 +266,20 @@ pub(crate) fn add(ctx: &Ctx, request: &AddKey) -> Result<Vec<String>, ApiError> 
             }
             Err(e)
         }
-        Ok(true) => {
-            let warnings = collect_garbage(ctx, &tx, &mut keys);
-            ctx.notify_changed(after, None, Vec::new());
+        Ok(durable) => {
+            let warnings = if durable {
+                collect_garbage(ctx, &tx, &mut keys)
+            } else {
+                Vec::new()
+            };
+            let changed_keys = request
+                .value
+                .as_ref()
+                .map(|_| name.clone())
+                .into_iter()
+                .collect();
+            ctx.notify_changed_keys(after, changed_keys);
             Ok(warnings)
-        }
-        Ok(false) => {
-            ctx.notify_changed(after, None, Vec::new());
-            Ok(Vec::new())
         }
     }
 }
@@ -365,7 +371,9 @@ pub(crate) fn approve(ctx: &Ctx, name: &str) -> Result<Vec<String>, ApiError> {
         }),
     }
     tx.save_keys(&keys)?;
-    Ok(collect_garbage(ctx, &tx, &mut keys))
+    let warnings = collect_garbage(ctx, &tx, &mut keys);
+    ctx.notify_changed_keys(config, vec![name.to_owned()]);
+    Ok(warnings)
 }
 
 pub(crate) fn list(ctx: &Ctx) -> Result<Vec<KeyInfo>, ApiError> {

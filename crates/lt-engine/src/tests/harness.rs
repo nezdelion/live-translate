@@ -54,6 +54,7 @@ description = "Video"
 [[profiles]]
 name = "video"
 [[profiles.directions]]
+id = "tv"
 input = "video_in"
 target_language = "ru"
 key = "paid"

@@ -497,9 +497,18 @@ pub struct FakeOutputs {
     pub default_sink: Mutex<Option<String>>,
     pub routes: Mutex<Vec<Option<String>>>,
     pub avoids: Mutex<Vec<Arc<Mutex<Vec<String>>>>>,
+    deactivate_gates: Arc<Mutex<VecDeque<EventGate>>>,
 }
 
 impl FakeOutputs {
+    /// Holds one deactivation after the output has been marked silent.
+    pub fn gate_deactivate(&self) -> (oneshot::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (entered, wait) = oneshot::channel();
+        let (release, gate) = std::sync::mpsc::channel();
+        lock(&self.deactivate_gates).push_back((entered, gate));
+        (wait, release)
+    }
+
     pub fn log(&self, index: usize) -> Vec<Played> {
         lock(&lock(&self.opened)[index]).clone()
     }
@@ -521,6 +530,7 @@ impl FakeOutputs {
 pub struct FakeOutput {
     pub log: Arc<Mutex<Vec<Played>>>,
     pub avoid: Arc<Mutex<Vec<String>>>,
+    deactivate_gates: Arc<Mutex<VecDeque<EventGate>>>,
 }
 
 impl SpeechOutput for FakeOutput {
@@ -543,6 +553,11 @@ impl SpeechOutput for FakeOutput {
     }
     fn deactivate(&mut self) {
         lock(&self.log).push(Played::Deactivate);
+        let gate = lock(&self.deactivate_gates).pop_front();
+        if let Some((entered, gate)) = gate {
+            let _ = entered.send(());
+            let _ = gate.recv();
+        }
     }
 }
 
@@ -567,7 +582,11 @@ impl SpeechOutputFactory for FakeOutputs {
         lock(&self.reports).push(report);
         lock(&self.opened).push(log.clone());
         lock(&self.avoids).push(avoid.clone());
-        Ok(Box::new(FakeOutput { log, avoid }))
+        Ok(Box::new(FakeOutput {
+            log,
+            avoid,
+            deactivate_gates: self.deactivate_gates.clone(),
+        }))
     }
 }
 
@@ -596,6 +615,7 @@ pub struct FakeDevices {
     pub hang_set_volume: AtomicBool,
     pub set_volume_calls: Mutex<Vec<(String, f64)>>,
     set_volume_gate: Mutex<Option<OpenGate>>,
+    create_gate: Mutex<Option<OpenGate>>,
 }
 
 impl FakeDevices {
@@ -611,6 +631,14 @@ impl FakeDevices {
 
     pub fn names(&self) -> Vec<String> {
         lock(&self.live).iter().map(|e| e.name.clone()).collect()
+    }
+
+    /// Holds the next create before it changes the device inventory.
+    pub fn gate_create(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered, wait) = oneshot::channel();
+        let (release, gate) = oneshot::channel();
+        *lock(&self.create_gate) = Some((entered, gate));
+        (wait, release)
     }
 
     /// Holds the next `set_volume` call once it starts until the returned sender fires.
@@ -666,6 +694,11 @@ impl DeviceBackend for FakeDevices {
     }
 
     async fn create(&self, device: &Device) -> Result<(), PlatformError> {
+        let gate = lock(&self.create_gate).take();
+        if let Some((entered, gate)) = gate {
+            let _ = entered.send(());
+            let _ = gate.await;
+        }
         if self.fail_create.load(Ordering::SeqCst) {
             return Err(PlatformError::Failed("injected".into()));
         }
@@ -971,10 +1004,16 @@ type ReleaseHook = Box<dyn FnOnce() + Send>;
 struct ObservedLease {
     inner: Box<dyn RunLease>,
     on_release: Option<ReleaseHook>,
+    update_gate: Arc<Mutex<Option<StateLockGate>>>,
 }
 
 impl RunLease for ObservedLease {
     fn update(&mut self, info: &RunInfo) -> Result<(), HostError> {
+        let gate = lock(&self.update_gate).take();
+        if let Some((entered, gate)) = gate {
+            let _ = entered.send(());
+            let _ = gate.recv();
+        }
         self.inner.update(info)
     }
 }
@@ -987,21 +1026,53 @@ impl Drop for ObservedLease {
     }
 }
 
+// Count both the current owner and callers waiting to acquire the real lock.
+// Tests can let a blocked operation proceed without intercepting any lock call.
+struct StateRequest(tokio::sync::watch::Sender<usize>);
+
+impl Drop for StateRequest {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n -= 1);
+    }
+}
+
+struct ObservedGuard {
+    _request: StateRequest,
+    _guard: Box<dyn Guard>,
+}
+
+impl Guard for ObservedGuard {}
+
 pub struct FaultyHost {
+    /// Includes attempts rejected because another run still holds the lease.
+    pub lease_attempts: AtomicUsize,
+    state_requests: tokio::sync::watch::Sender<usize>,
     inner: Arc<dyn HostServices>,
     faults: Mutex<Vec<(String, Fault)>>,
     state_lock_gate: Mutex<Option<StateLockGate>>,
+    write_gate: Mutex<Option<(PathBuf, StateLockGate)>>,
     lease_release: Mutex<Option<ReleaseHook>>,
+    lease_update_gate: Arc<Mutex<Option<StateLockGate>>>,
 }
 
 impl FaultyHost {
     pub fn new(runtime_dir: &Path) -> Arc<Self> {
         Arc::new(Self {
+            lease_attempts: AtomicUsize::new(0),
             inner: lt_platform::host(Some(runtime_dir.to_owned())),
             faults: Mutex::new(Vec::new()),
+            state_requests: tokio::sync::watch::channel(0).0,
             state_lock_gate: Mutex::new(None),
+            write_gate: Mutex::new(None),
             lease_release: Mutex::new(None),
+            lease_update_gate: Arc::default(),
         })
+    }
+
+    /// Resolves when another transaction is competing for the state lock.
+    pub async fn state_lock_contended(&self) {
+        let mut requests = self.state_requests.subscribe();
+        requests.wait_for(|n| *n > 1).await.expect("host is live");
     }
 
     /// Pauses one caller before it acquires the state lock.
@@ -1009,6 +1080,25 @@ impl FaultyHost {
         let (entered, wait) = oneshot::channel();
         let (release, gate) = std::sync::mpsc::channel();
         *lock(&self.state_lock_gate) = Some((entered, gate));
+        (wait, release)
+    }
+
+    /// Pauses the writer after the specified file is visible, before returning to its caller.
+    pub fn gate_after_write(
+        &self,
+        path: &Path,
+    ) -> (oneshot::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (entered, wait) = oneshot::channel();
+        let (release, gate) = std::sync::mpsc::channel();
+        *lock(&self.write_gate) = Some((path.to_owned(), (entered, gate)));
+        (wait, release)
+    }
+
+    /// Holds the next lease write before the underlying host writes it to disk.
+    pub fn gate_lease_update(&self) -> (oneshot::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (entered, wait) = oneshot::channel();
+        let (release, gate) = std::sync::mpsc::channel();
+        *lock(&self.lease_update_gate) = Some((entered, gate));
         (wait, release)
     }
 
@@ -1024,14 +1114,12 @@ impl FaultyHost {
 
 impl HostServices for FaultyHost {
     fn acquire_run_lease(&self, info: &RunInfo) -> Result<Box<dyn RunLease>, HostError> {
-        let lease = self.inner.acquire_run_lease(info)?;
-        if let Some(hook) = lock(&self.lease_release).take() {
-            return Ok(Box::new(ObservedLease {
-                inner: lease,
-                on_release: Some(hook),
-            }));
-        }
-        Ok(lease)
+        self.lease_attempts.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(ObservedLease {
+            inner: self.inner.acquire_run_lease(info)?,
+            on_release: lock(&self.lease_release).take(),
+            update_gate: self.lease_update_gate.clone(),
+        }))
     }
 
     fn active_run(&self) -> Result<Option<RunInfo>, HostError> {
@@ -1044,7 +1132,13 @@ impl HostServices for FaultyHost {
             let _ = entered.send(());
             let _ = gate.recv();
         }
-        self.inner.state_lock()
+        self.state_requests.send_modify(|n| *n += 1);
+        let request = StateRequest(self.state_requests.clone());
+        let guard = self.inner.state_lock()?;
+        Ok(Box::new(ObservedGuard {
+            _request: request,
+            _guard: guard,
+        }))
     }
 
     fn atomic_write(&self, path: &Path, bytes: &[u8]) -> WriteOutcome {
@@ -1057,7 +1151,15 @@ impl HostServices for FaultyHost {
                 .map(|i| faults.remove(i).1)
         };
         match fault {
-            None => self.inner.atomic_write(path, bytes),
+            None => {
+                let outcome = self.inner.atomic_write(path, bytes);
+                let gate = lock(&self.write_gate).take_if(|(target, _)| target.as_path() == path);
+                if let Some((_, (entered, gate))) = gate {
+                    let _ = entered.send(());
+                    let _ = gate.recv();
+                }
+                outcome
+            }
             Some(Fault::NotCommitted) => WriteOutcome::NotCommitted("injected".into()),
             Some(Fault::Interrupted) => panic!("injected interruption before writing {name}"),
             Some(Fault::UncertainOld) => WriteOutcome::Uncertain("injected".into()),

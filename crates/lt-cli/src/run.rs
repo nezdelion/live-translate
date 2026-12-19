@@ -4,7 +4,7 @@ use lt_engine::EngineHandle;
 use lt_engine::api::{
     Delivery, DirectionState, EventKind, Outcome, RunEnd, RunId, StartRequest, TranscriptKind,
 };
-use lt_engine::config::Direction;
+use lt_engine::config::{ADHOC_DIRECTION_ID, Direction};
 
 use crate::{Console, FAILED, OK, RunArgs, fail, show};
 
@@ -14,6 +14,7 @@ fn now() -> String {
 
 fn state(state: DirectionState) -> &'static str {
     match state {
+        DirectionState::Off => "off",
         DirectionState::Stopped => "stopped",
         DirectionState::Starting => "starting",
         DirectionState::Idle => "waiting for sound",
@@ -28,7 +29,7 @@ fn state(state: DirectionState) -> &'static str {
 fn request(args: RunArgs) -> StartRequest {
     match (args.from, args.to, args.key) {
         (Some(from), Some(to), Some(key)) => {
-            let mut direction = Direction::new(&from, &to, &key);
+            let mut direction = Direction::new(ADHOC_DIRECTION_ID, &from, &to, &key);
             direction.output = args.out;
             direction.voice = args.voice;
             direction.echo_target_language = args.echo;
@@ -45,16 +46,24 @@ fn request(args: RunArgs) -> StartRequest {
 }
 
 /// Prints the end of the run and returns the exit code.
-async fn finish(engine: &EngineHandle, console: &mut dyn Console, end: Option<RunEnd>) -> u8 {
+async fn finish(
+    engine: &EngineHandle,
+    console: &mut dyn Console,
+    end: Option<RunEnd>,
+    error_printed: bool,
+) -> u8 {
     let code = match &end {
         Some(end) => {
-            if let Outcome::Fatal(error) = &end.outcome {
+            if let Outcome::Fatal(error) = &end.outcome
+                && !error_printed
+            {
                 console.err(&format!("[{}] error: {}", now(), error.message));
             }
             console.out(&show::usage(&end.usage));
-            match end.outcome {
-                Outcome::Stopped => OK,
-                Outcome::Fatal(_) => FAILED,
+            if matches!(end.outcome, Outcome::Fatal(_)) || end.usage.iter().any(|u| u.fatal) {
+                FAILED
+            } else {
+                OK
             }
         }
         None => FAILED,
@@ -86,7 +95,7 @@ pub async fn run(engine: &EngineHandle, console: &mut dyn Console, args: RunArgs
                     .filter(|end| Some(end.run_id) != prior_outcome),
             };
             if end.is_some() {
-                return finish(engine, console, end).await;
+                return finish(engine, console, end, false).await;
             }
             let report = engine.shutdown().await;
             for work in report.abandoned {
@@ -95,6 +104,7 @@ pub async fn run(engine: &EngineHandle, console: &mut dyn Console, args: RunArgs
             return OK;
         }
     };
+    let mut error_printed = false;
     loop {
         tokio::select! {
             () = &mut interrupted => {
@@ -102,12 +112,15 @@ pub async fn run(engine: &EngineHandle, console: &mut dyn Console, args: RunArgs
                     Some(end) => Some(end),
                     None => ended(engine, id).await,
                 };
-                return finish(engine, console, end).await;
+                return finish(engine, console, end, error_printed).await;
             }
             delivery = events.recv() => match delivery {
                 Some(Delivery::Event(event)) if event.run_id == Some(id) => {
                     if let EventKind::RunEnded(end) = event.kind {
-                        return finish(engine, console, Some(end)).await;
+                        return finish(engine, console, Some(end), error_printed).await;
+                    }
+                    if matches!(event.kind, EventKind::Error { .. }) {
+                        error_printed = true;
                     }
                     print(console, event.kind);
                 }
@@ -120,10 +133,10 @@ pub async fn run(engine: &EngineHandle, console: &mut dyn Console, args: RunArgs
                 Some(Delivery::Lagged(n)) => {
                     console.err(&format!("[{}] {n} events were skipped", now()));
                     if let Some(end) = ended(engine, id).await {
-                        return finish(engine, console, Some(end)).await;
+                        return finish(engine, console, Some(end), error_printed).await;
                     }
                 }
-                None => return finish(engine, console, ended(engine, id).await).await,
+                None => return finish(engine, console, ended(engine, id).await, error_printed).await,
             },
         }
     }
@@ -168,10 +181,8 @@ fn print(console: &mut dyn Console, kind: EventKind) {
             Some(d) => format!("[{at}] {d} warning: {message}"),
             None => format!("[{at}] warning: {message}"),
         }),
-        EventKind::Error { .. }
-        | EventKind::TurnEnd { .. }
-        | EventKind::Usage { .. }
-        | EventKind::Passthrough { .. } => {}
+        EventKind::Error { message, .. } => console.err(&format!("[{at}] error: {message}")),
+        EventKind::TurnEnd { .. } | EventKind::Usage { .. } | EventKind::Passthrough { .. } => {}
         EventKind::RunEnded(_) => unreachable!("handled by the caller"),
     }
 }

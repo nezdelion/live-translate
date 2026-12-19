@@ -43,6 +43,14 @@ async fn child() {
     }
     let h = Harness::at(root, &[]);
     let request = match std::env::var(START).unwrap().split_once(':') {
+        Some(("replace", key)) => {
+            let result = h.engine.add_key(super::replace(key, "new-value")).await;
+            match result {
+                Err(ApiError::RunElsewhere(info)) => println!("CHILD elsewhere {}", info.pid),
+                other => println!("CHILD err {other:?}"),
+            }
+            return;
+        }
         Some(("profile", name)) => StartRequest::Profile(name.into()),
         Some(("profile-default", name)) => {
             let mic = h.config().device("translator").unwrap().clone();
@@ -50,7 +58,7 @@ async fn child() {
             *lock(&h.outputs.default_sink) = Some("translator_play".into());
             StartRequest::Profile(name.into())
         }
-        Some(("adhoc", key)) => StartRequest::AdHoc(Direction::new("spare_in", "ru", key)),
+        Some(("adhoc", key)) => StartRequest::AdHoc(Direction::new("adhoc", "spare_in", "ru", key)),
         other => panic!("bad child request {other:?}"),
     };
     match h.engine.start(request).await {
@@ -90,8 +98,12 @@ impl Peer {
         Self { process, out }
     }
 
-    /// The child's start result: `Ok` or the error text.
+    /// The child response, including any error text.
     fn result(&mut self) -> Result<(), String> {
+        self.response().map(|_| ())
+    }
+
+    fn response(&mut self) -> Result<String, String> {
         let mut line = String::new();
         loop {
             line.clear();
@@ -99,7 +111,7 @@ impl Peer {
             if let Some(result) = line.trim_end().strip_prefix("CHILD ") {
                 return match result.strip_prefix("err ") {
                     Some(error) => Err(error.to_owned()),
-                    None => Ok(()),
+                    None => Ok(result.to_owned()),
                 };
             }
         }
@@ -244,4 +256,43 @@ async fn m09_managed_mic_backing_sink_is_protected_for_saved_and_active_routes()
         (true, true),
         "saved backing-sink output and another process's active default output"
     );
+}
+
+#[tokio::test]
+async fn new_key_is_protected_as_soon_as_enabled_profile_is_saved() {
+    // Make the background last_profile save a no-op so only the edit trips the gate.
+    let cfg = format!(
+        r#"last_profile = "video"
+{CONFIG}
+[[profiles.directions]]
+id = "extra"
+enabled = false
+input = "spare_in"
+target_language = "en"
+key = "spare"
+{SPARE}"#
+    );
+    let h = Harness::new(Some(&cfg));
+    h.engine
+        .start(StartRequest::Profile("video".into()))
+        .await
+        .unwrap();
+    let (saved, release) = h.host.gate_after_write(&h.paths.config);
+    let engine = h.engine.clone();
+    let edit =
+        tokio::spawn(async move { engine.set_direction_enabled("video", "extra", true).await });
+    tokio::time::timeout(Duration::from_secs(5), saved)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(h.config().profiles[0].directions[1].enabled);
+
+    // The blocking writer can now unlock. Keep the single-threaded actor parked
+    // until the other process has attempted the edit, before live startup runs.
+    drop(release);
+    go(&h);
+    let mut peer = Peer::spawn(&h.root, "replace:spare");
+    let answer = peer.response();
+    edit.await.unwrap().unwrap();
+    assert_eq!(answer, Ok(format!("elsewhere {}", std::process::id())));
 }

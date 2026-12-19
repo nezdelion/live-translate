@@ -56,7 +56,7 @@ fn sigint_during_a_long_answer_silences_the_output_at_once() {
     let usage = crate::usage_lines(&done);
     assert_eq!(usage.len(), 1, "summary printed:\n{done}");
     assert!(
-        usage[0].0 == "A (key paid)" && usage[0].1 > 0.5 && usage[0].2 > 1.0,
+        usage[0].0 == "tv (key paid)" && usage[0].1 > 0.5 && usage[0].2 > 1.0,
         "{usage:?}"
     );
     let ms = Duration::from_millis;
@@ -145,7 +145,7 @@ fn stop_or_not(moment: Moment, sigint: bool) -> Vec<Duration> {
         // No session was ready before the signal, so nothing was sent or received.
         assert_eq!(
             usage,
-            [("A (key paid)".to_owned(), 0.0, 0.0)],
+            [("tv (key paid)".to_owned(), 0.0, 0.0)],
             "{moment:?}: summary:\n{done}"
         );
         // The signal came while the setup was still unanswered or the backoff running.

@@ -43,15 +43,20 @@ pub(crate) type SharedOutput = Arc<Mutex<Box<dyn SpeechOutput>>>;
 pub(crate) enum Note {
     Fatal {
         run_id: RunId,
-        direction: char,
+        direction: String,
+        generation: u64,
         key: String,
         error: ProviderError,
     },
     RouteChanged {
         run_id: RunId,
+        direction: String,
+        generation: u64,
     },
     PassthroughChanged {
         run_id: RunId,
+        direction: String,
+        generation: u64,
     },
 }
 
@@ -65,11 +70,13 @@ struct Unanswered {
 
 /// State of a direction shared with the engine: usage, displayed state, current activity.
 pub(crate) struct DirectionShared {
-    pub label: char,
+    pub id: String,
+    pub generation: u64,
     pub key: String,
     pub run_id: RunId,
     notes: mpsc::UnboundedSender<Note>,
     stopped: AtomicBool,
+    stop_notify: Notify,
     usage: Mutex<Usage>,
     status: Mutex<Status>,
     unanswered: Mutex<Unanswered>,
@@ -131,16 +138,19 @@ fn state_loses_translation(state: DirectionState) -> bool {
 impl DirectionShared {
     pub fn new(
         run_id: RunId,
-        label: char,
+        id: String,
+        generation: u64,
         key: &str,
         notes: mpsc::UnboundedSender<Note>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            label,
+            id,
+            generation,
             key: key.to_owned(),
             run_id,
             notes,
             stopped: AtomicBool::new(false),
+            stop_notify: Notify::new(),
             usage: Mutex::new(Usage::default()),
             status: Mutex::new(Status {
                 phase: Phase::Starting,
@@ -187,6 +197,8 @@ impl DirectionShared {
         if notify_actor {
             let _ = self.notes.send(Note::PassthroughChanged {
                 run_id: self.run_id,
+                direction: self.id.clone(),
+                generation: self.generation,
             });
         }
     }
@@ -206,6 +218,8 @@ impl DirectionShared {
         if was_lost {
             let _ = self.notes.send(Note::PassthroughChanged {
                 run_id: self.run_id,
+                direction: self.id.clone(),
+                generation: self.generation,
             });
         }
     }
@@ -236,6 +250,8 @@ impl DirectionShared {
         if tripped {
             let _ = self.notes.send(Note::PassthroughChanged {
                 run_id: self.run_id,
+                direction: self.id.clone(),
+                generation: self.generation,
             });
         }
     }
@@ -243,12 +259,23 @@ impl DirectionShared {
     /// Stops sending and playing at once and returns the final usage.
     pub fn stop(&self) -> Usage {
         let usage = self.usage.lock().expect("usage");
-        self.stopped.store(true, Ordering::Relaxed);
+        self.stopped.store(true, Ordering::Release);
+        self.stop_notify.notify_waiters();
         *usage
     }
 
     pub fn stopped(&self) -> bool {
-        self.stopped.load(Ordering::Relaxed)
+        self.stopped.load(Ordering::Acquire)
+    }
+
+    /// Publishes an event for this direction only if this generation has not been stopped,
+    /// checked under the publisher's lock so stale events cannot land after `Off` or restart.
+    pub fn publish(&self, events: &Publisher, kind: EventKind) {
+        events.with_lock(|pub_guard| {
+            if !self.stopped() {
+                pub_guard.publish(Some(self.run_id), kind);
+            }
+        });
     }
 
     pub fn usage(&self) -> Usage {
@@ -291,7 +318,7 @@ impl DirectionShared {
                 pub_guard.publish(
                     Some(run_id),
                     EventKind::State {
-                        direction: self.label,
+                        direction: self.id.clone(),
                         state: shown,
                         detail: detail.map(str::to_owned),
                     },
@@ -299,7 +326,11 @@ impl DirectionShared {
             }
         });
         if passthrough_changed {
-            let _ = self.notes.send(Note::PassthroughChanged { run_id });
+            let _ = self.notes.send(Note::PassthroughChanged {
+                run_id,
+                direction: self.id.clone(),
+                generation: self.generation,
+            });
         }
     }
 
@@ -392,6 +423,7 @@ enum Out {
 
 enum Wake {
     Cancel,
+    StopConnecting,
     Capture(Option<(Chunk, bool)>, Duration),
     Tick,
     Connected(Result<Connected, ProviderError>),
@@ -490,12 +522,12 @@ impl DirectionCore {
     }
 
     fn publish(&self, kind: EventKind) {
-        self.events.publish(Some(self.run_id), kind);
+        self.shared.publish(&self.events, kind);
     }
 
     fn warn(&self, message: String) {
         self.publish(EventKind::Warning {
-            direction: Some(self.shared.label),
+            direction: Some(self.shared.id.clone()),
             message,
         });
     }
@@ -561,10 +593,10 @@ fn spawn_capture_reader(
                     inbox.push(chunk, loud);
                 }
                 Some(CaptureEvent::Dropped(lost)) => {
-                    events.publish(
-                        Some(run_id),
+                    shared.publish(
+                        &events,
                         EventKind::Warning {
-                            direction: Some(shared.label),
+                            direction: Some(shared.id.clone()),
                             message: format!(
                                 "dropped {:.1} s of captured audio that could not be sent in time",
                                 lost.as_secs_f64()
@@ -692,6 +724,11 @@ impl Direction {
         while !self.done {
             match self.wake(&mut tick).await {
                 Wake::Cancel => break,
+                Wake::StopConnecting => {
+                    self.session = Session::Waiting;
+                    self.pending.clear();
+                    self.defer_connect = false;
+                }
                 Wake::Capture(item, dropped) => self.on_capture(item, dropped).await,
                 Wake::Tick => {
                     let actions = self.r.gate.on_tick(now());
@@ -699,10 +736,10 @@ impl Direction {
                 }
                 Wake::Connected(result) => self.on_connected(result).await,
                 Wake::Retry => {
+                    self.session = Session::Waiting;
                     if self.r.gate.on_session_ended(now()) == Reconnect::Now {
                         self.admit_connect(Phase::Reconnecting);
                     } else {
-                        self.session = Session::Waiting;
                         self.pending.clear();
                         self.phase(Phase::Idle);
                     }
@@ -726,10 +763,20 @@ impl Direction {
             draining,
             ..
         } = self;
+        let connecting = matches!(session, Session::Connecting(_));
+        let stop_notified = r.shared.stop_notify.notified();
+        tokio::pin!(stop_notified);
+        if connecting {
+            stop_notified.as_mut().enable();
+            if r.shared.stopped() {
+                return Wake::StopConnecting;
+            }
+        }
         let has_drain = draining.iter().any(|d| !d.closed);
         tokio::select! {
             biased;
             _ = r.cancel.changed() => Wake::Cancel,
+            () = &mut stop_notified, if connecting => Wake::StopConnecting,
             wake = session.wake() => wake,
             (index, event) = next_drain(draining), if has_drain => Wake::Drain(index, event),
             (item, dropped) = inbox.next(), if !*capture_closed => Wake::Capture(item, dropped),
@@ -751,6 +798,7 @@ impl Direction {
         self.lost += dropped;
         match item {
             None => self.capture_closed = true,
+            Some(_) if self.r.shared.stopped() => {}
             Some((chunk, loud)) => {
                 let actions = self.r.gate.on_chunk(chunk, loud);
                 self.act(actions).await;
@@ -774,6 +822,10 @@ impl Direction {
     }
 
     fn admit_connect(&mut self, phase: Phase) {
+        if self.r.shared.stopped() {
+            self.session = Session::Waiting;
+            return;
+        }
         if self.draining.len() < 2 {
             self.connect(phase);
         } else {
@@ -783,6 +835,9 @@ impl Direction {
     }
 
     fn connect(&mut self, phase: Phase) {
+        if self.r.shared.stopped() {
+            return;
+        }
         let spec = self.r.spec.clone();
         self.session = Session::Connecting(Box::pin(async move {
             spec.kind
@@ -868,6 +923,13 @@ impl Direction {
 
     async fn on_connected(&mut self, result: Result<Connected, ProviderError>) {
         self.session = Session::Waiting;
+        if self.r.shared.stopped() {
+            if let Ok(mut connected) = result {
+                self.r.activity("session close");
+                connected.session.close().await;
+            }
+            return;
+        }
         match result {
             Ok(connected) => {
                 self.session = Session::Live(Live {
@@ -1064,10 +1126,10 @@ impl Direction {
     }
 
     fn fatal(&mut self, error: ProviderError) {
-        // The engine stops the whole run; nothing more happens here.
         let _ = self.r.notes.send(Note::Fatal {
             run_id: self.r.run_id,
-            direction: self.r.shared.label,
+            direction: self.r.shared.id.clone(),
+            generation: self.r.shared.generation,
             key: self.r.shared.key.clone(),
             error,
         });
@@ -1076,15 +1138,15 @@ impl Direction {
 
     /// Handles an event of the session whose output plays now, or holds it.
     fn on_event(&mut self, event: SessionEvent, hold: bool) {
-        let label = self.r.shared.label;
+        let id = self.r.shared.id.clone();
         match event {
             SessionEvent::Heard(text) => self.publish(EventKind::Transcript {
-                direction: label,
+                direction: id,
                 kind: TranscriptKind::Heard,
                 text,
             }),
             SessionEvent::Said(text) => self.publish(EventKind::Transcript {
-                direction: label,
+                direction: id,
                 kind: TranscriptKind::Said,
                 text,
             }),
@@ -1101,7 +1163,7 @@ impl Direction {
             }
             SessionEvent::TurnComplete => {
                 self.end_turn();
-                self.publish(EventKind::TurnEnd { direction: label });
+                self.publish(EventKind::TurnEnd { direction: id });
             }
             SessionEvent::Interrupted => {
                 if let Some(output) = &self.r.output {
@@ -1139,15 +1201,15 @@ impl Direction {
     /// Handles an event from a newer draining session (`index > 0`), publishing transcripts
     /// immediately and holding audio/turn events in that session's own queue.
     fn on_held_event(&mut self, index: usize, event: SessionEvent) {
-        let label = self.r.shared.label;
+        let id = self.r.shared.id.clone();
         match event {
             SessionEvent::Heard(text) => self.publish(EventKind::Transcript {
-                direction: label,
+                direction: id,
                 kind: TranscriptKind::Heard,
                 text,
             }),
             SessionEvent::Said(text) => self.publish(EventKind::Transcript {
-                direction: label,
+                direction: id,
                 kind: TranscriptKind::Said,
                 text,
             }),

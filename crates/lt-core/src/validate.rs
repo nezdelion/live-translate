@@ -7,12 +7,12 @@ use std::ops::RangeInclusive;
 
 use url::{Host, Url};
 
-use crate::config::{Config, DeviceKind, Direction, Profile, Provider, direction_label};
+use crate::config::{Config, DeviceKind, Direction, Profile, Provider};
 use crate::provider::ProviderRegistry;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidationError {
-    /// Where the problem is, for example `profiles.video.B.playback_speed`.
+    /// Where the problem is, for example `profiles.video.tv.playback_speed`.
     pub path: String,
     pub message: String,
 }
@@ -28,25 +28,35 @@ const GATE_DB: RangeInclusive<f64> = -90.0..=0.0;
 const IDLE_CLOSE: RangeInclusive<f64> = 10.0..=110.0;
 const VOLUME: RangeInclusive<f64> = 0.0..=1.0;
 
-/// Checks a profile for audio feedback loops, following every output (explicit or resolved
-/// `default_output`) through speaker passthroughs. Returns human-readable loop descriptions.
+/// Checks a profile's enabled directions for audio feedback loops, following every output
+/// (explicit or resolved `default_output`) through speaker passthroughs.
 pub fn check_profile_feedback(
     config: &Config,
     profile: &Profile,
     default_output: Option<&str>,
 ) -> Vec<String> {
-    let captured: Vec<String> = profile
-        .directions
+    let enabled: Vec<&Direction> = profile.directions.iter().filter(|d| d.enabled).collect();
+    check_directions_feedback(config, &enabled, default_output)
+}
+
+/// Checks `directions` for audio feedback loops, following every output (explicit or resolved
+/// `default_output`) through speaker passthroughs. Returns human-readable loop descriptions.
+pub fn check_directions_feedback(
+    config: &Config,
+    directions: &[&Direction],
+    default_output: Option<&str>,
+) -> Vec<String> {
+    let captured: Vec<(&str, String)> = directions
         .iter()
-        .map(|d| config.played_sink(&d.input))
+        .map(|d| (d.id.as_str(), config.played_sink(&d.input)))
         .collect();
     let mut errors = Vec::new();
-    for (i, d) in profile.directions.iter().enumerate() {
+    for d in directions {
         let Some(output) = d.output.as_deref().or(default_output) else {
             continue;
         };
         let path = sink_chain(config, &config.played_sink(output));
-        for (j, sink) in captured.iter().enumerate() {
+        for &(target_id, ref sink) in &captured {
             if let Some(pos) = path.iter().position(|s| s == sink) {
                 let reached = &path[..=pos];
                 let via = if reached.len() == 1 {
@@ -59,9 +69,8 @@ pub fn check_profile_feedback(
                         .join(" to ")
                 };
                 errors.push(format!(
-                    "feedback loop: direction {} plays into {via}, which direction {} captures",
-                    dir_label(i),
-                    dir_label(j)
+                    "feedback loop: direction {} plays into {via}, which direction {target_id} captures",
+                    d.id
                 ));
             }
         }
@@ -85,37 +94,42 @@ pub fn feedback_avoid_sinks(config: &Config, captured_sinks: &[String]) -> Vec<S
     avoid
 }
 
-/// Warnings for directions whose resolved output is a managed microphone whose passthrough
-/// source differs from the direction's input.
+/// Warning for a single direction whose resolved output is a managed microphone whose
+/// passthrough source differs from the direction's input.
+pub fn different_mic_warning(
+    config: &Config,
+    d: &Direction,
+    default_output: Option<&str>,
+) -> Option<String> {
+    let output = d.output.as_deref().or(default_output)?;
+    let played = config.played_sink(output);
+    let mic = config.devices.iter().find(|dev| {
+        dev.kind == DeviceKind::Mic && (dev.id == output || config.played_sink(&dev.id) == played)
+    })?;
+    let source = mic.passthrough.as_deref()?;
+    (source != d.input).then(|| {
+        format!(
+            "on translation loss the virtual microphone `{}` carries `{source}` (not `{}`)",
+            mic.id, d.input
+        )
+    })
+}
+
+/// Warnings for enabled directions whose resolved output is a managed microphone whose
+/// passthrough source differs from the direction's input.
 pub fn different_mic_warnings(
     config: &Config,
     profile: &Profile,
     default_output: Option<&str>,
-) -> Vec<(char, String)> {
-    let mut warnings = Vec::new();
-    for (i, d) in profile.directions.iter().enumerate() {
-        let Some(output) = d.output.as_deref().or(default_output) else {
-            continue;
-        };
-        let played = config.played_sink(output);
-        let mic = config.devices.iter().find(|dev| {
-            dev.kind == DeviceKind::Mic
-                && (dev.id == output || config.played_sink(&dev.id) == played)
-        });
-        let Some(mic) = mic else { continue };
-        if let Some(source) = &mic.passthrough
-            && source != &d.input
-        {
-            warnings.push((
-                direction_label(i),
-                format!(
-                    "on translation loss the virtual microphone `{}` carries `{source}` (not `{}`)",
-                    mic.id, d.input
-                ),
-            ));
-        }
-    }
-    warnings
+) -> Vec<(String, String)> {
+    profile
+        .directions
+        .iter()
+        .filter(|d| d.enabled)
+        .filter_map(|d| {
+            different_mic_warning(config, d, default_output).map(|msg| (d.id.clone(), msg))
+        })
+        .collect()
 }
 
 /// Follows speaker passthrough hops starting from `sink` without looping infinitely.
@@ -385,11 +399,17 @@ impl Validator<'_> {
             if !names.insert(profile.name.as_str()) {
                 self.error(path.clone(), "duplicate profile name");
             }
-            if !(1..=2).contains(&profile.directions.len()) {
-                self.error(path.clone(), "a profile needs one or two directions");
-            }
-            for (i, direction) in profile.directions.iter().enumerate() {
-                self.direction(&format!("{path}.{}", dir_label(i)), direction);
+            let mut ids = HashSet::new();
+            for direction in &profile.directions {
+                let dir_path = format!("{path}.{}", direction.id);
+                self.name(&dir_path, &direction.id);
+                if !ids.insert(direction.id.as_str()) {
+                    self.error(
+                        dir_path.clone(),
+                        format!("duplicate direction id `{}`", direction.id),
+                    );
+                }
+                self.direction(&dir_path, direction);
             }
             self.routing(&path, profile);
         }
@@ -475,27 +495,21 @@ impl Validator<'_> {
         }
     }
 
-    /// One source per direction, and no direction may hear translated output.
+    /// One source per enabled direction, and no enabled direction may hear translated output.
     fn routing(&mut self, path: &str, profile: &Profile) {
-        let captured: Vec<String> = profile
-            .directions
-            .iter()
-            .map(|d| self.config.played_sink(&d.input))
-            .collect();
-        if captured.len() == 2 && captured[0] == captured[1] {
-            self.error(path.to_owned(), "a source can feed only one direction");
+        let mut seen: HashMap<String, &str> = HashMap::new();
+        for d in profile.directions.iter().filter(|d| d.enabled) {
+            let sink = self.config.played_sink(&d.input);
+            if seen.insert(sink, d.id.as_str()).is_some() {
+                self.error(
+                    format!("{path}.{}", d.id),
+                    "a source can feed only one direction",
+                );
+            }
         }
         for message in check_profile_feedback(self.config, profile, None) {
             self.error(path.to_owned(), message);
         }
-    }
-}
-
-fn dir_label(index: usize) -> String {
-    if index < 2 {
-        direction_label(index).to_string()
-    } else {
-        format!("directions[{index}]")
     }
 }
 
@@ -636,7 +650,7 @@ mod tests {
         ];
         config.profiles = vec![Profile {
             name: "video".into(),
-            directions: vec![Direction::new("video_in", "ru", "free")],
+            directions: vec![Direction::new("tv", "video_in", "ru", "free")],
         }];
         config
     }
@@ -675,11 +689,42 @@ mod tests {
         let call = duplex(
             Direction {
                 output: Some("translated".into()),
-                ..Direction::new("alsa_input.mic", "en", "paid")
+                ..Direction::new("call_out", "alsa_input.mic", "en", "paid")
             },
-            Direction::new("video_in", "ru", "free"),
+            Direction::new("call_in", "video_in", "ru", "free"),
         );
         assert_eq!(errors(&call), [] as [String; 0]);
+        // Empty profile and three+ directions are allowed.
+        let mut empty = base();
+        empty.profiles[0].directions.clear();
+        assert_eq!(errors(&empty), [] as [String; 0]);
+        let mut three = call.clone();
+        three.profiles[0]
+            .directions
+            .push(Direction::new("tv", "hdmi_in", "ru", "free"));
+        assert_eq!(errors(&three), [] as [String; 0]);
+        // Alternative directions on one input when one is disabled.
+        let mut alt = base();
+        let mut disabled = Direction::new("tv_en", "video_in", "en", "paid");
+        disabled.enabled = false;
+        alt.profiles[0].directions.push(disabled);
+        assert_eq!(errors(&alt), [] as [String; 0]);
+        // Loop through a virtual microphone is ignored when one side is disabled.
+        let mut disabled_loop = duplex(
+            Direction {
+                output: Some("translated".into()),
+                ..Direction::new("call_out", "alsa_input.mic", "en", "paid")
+            },
+            Direction {
+                enabled: false,
+                ..Direction::new("echo", "translated", "ru", "free")
+            },
+        );
+        assert_eq!(errors(&disabled_loop), [] as [String; 0]);
+        disabled_loop.profiles[0].directions[0].enabled = false;
+        disabled_loop.profiles[0].directions[1].enabled = true;
+        assert_eq!(errors(&disabled_loop), [] as [String; 0]);
+
         let local = with_provider(|p| {
             p.session_endpoint = Some("ws://127.0.0.1:9000/ws".into());
             p.rest_endpoint = Some("http://[::1]:9001".into());
@@ -700,15 +745,10 @@ mod tests {
         duplicate_profile
             .profiles
             .push(duplicate_profile.profiles[0].clone());
-        let mut no_directions = base();
-        no_directions.profiles[0].directions.clear();
-        let mut three_directions = duplex(
-            Direction::new("a", "en", "paid"),
-            Direction::new("b", "en", "paid"),
+        let duplicate_dir_id = duplex(
+            Direction::new("tv", "a", "en", "paid"),
+            Direction::new("tv", "b", "ru", "free"),
         );
-        three_directions.profiles[0]
-            .directions
-            .push(Direction::new("c", "en", "paid"));
         let mut unknown_provider = base();
         unknown_provider.keys.insert(
             "p2".into(),
@@ -748,24 +788,24 @@ mod tests {
                 "profiles.: name must be 1-64 characters without control characters",
             ),
             (
-                "no directions",
-                no_directions,
-                "profiles.video: a profile needs one or two directions",
+                "duplicate direction id",
+                duplicate_dir_id,
+                "profiles.video.tv: duplicate direction id `tv`",
             ),
             (
-                "three directions",
-                three_directions,
-                "profiles.video: a profile needs one or two directions",
+                "empty direction id",
+                with_direction(|d| d.id.clear()),
+                "profiles.video.: name must be 1-64 characters without control characters",
             ),
             (
                 "empty target",
                 with_direction(|d| d.target_language.clear()),
-                "profiles.video.A.target_language: target language is empty",
+                "profiles.video.tv.target_language: target language is empty",
             ),
             (
                 "unknown key",
                 with_direction(|d| d.key = "work".into()),
-                "profiles.video.A.key: unknown key `work`",
+                "profiles.video.tv.key: unknown key `work`",
             ),
             (
                 "unknown provider",
@@ -780,32 +820,32 @@ mod tests {
             (
                 "speed NaN",
                 with_direction(|d| d.playback_speed = f64::NAN),
-                "profiles.video.A.playback_speed: `playback_speed` must be a number from 0.5 to 3",
+                "profiles.video.tv.playback_speed: `playback_speed` must be a number from 0.5 to 3",
             ),
             (
                 "speed range",
                 with_direction(|d| d.playback_speed = 3.5),
-                "profiles.video.A.playback_speed: `playback_speed` must be a number from 0.5 to 3",
+                "profiles.video.tv.playback_speed: `playback_speed` must be a number from 0.5 to 3",
             ),
             (
                 "gate range",
                 with_direction(|d| d.silence_threshold_db = 1.0),
-                "profiles.video.A.silence_threshold_db: `silence_threshold_db` must be a number from -90 to 0",
+                "profiles.video.tv.silence_threshold_db: `silence_threshold_db` must be a number from -90 to 0",
             ),
             (
                 "gate infinite",
                 with_direction(|d| d.silence_threshold_db = f64::NEG_INFINITY),
-                "profiles.video.A.silence_threshold_db: `silence_threshold_db` must be a number from -90 to 0",
+                "profiles.video.tv.silence_threshold_db: `silence_threshold_db` must be a number from -90 to 0",
             ),
             (
                 "idle low",
                 with_direction(|d| d.close_after_silence_s = 9.0),
-                "profiles.video.A.close_after_silence_s: `close_after_silence_s` must be a number from 10 to 110",
+                "profiles.video.tv.close_after_silence_s: `close_after_silence_s` must be a number from 10 to 110",
             ),
             (
                 "idle high",
                 with_direction(|d| d.close_after_silence_s = 120.0),
-                "profiles.video.A.close_after_silence_s: `close_after_silence_s` must be a number from 10 to 110",
+                "profiles.video.tv.close_after_silence_s: `close_after_silence_s` must be a number from 10 to 110",
             ),
             (
                 "negative price",
@@ -845,31 +885,31 @@ mod tests {
             (
                 "same source twice",
                 duplex(
-                    Direction::new("video_in", "ru", "free"),
-                    Direction::new("video_in", "en", "paid"),
+                    Direction::new("tv_ru", "video_in", "ru", "free"),
+                    Direction::new("tv_en", "video_in", "en", "paid"),
                 ),
-                "profiles.video: a source can feed only one direction",
+                "profiles.video.tv_en: a source can feed only one direction",
             ),
             (
                 "loop through a virtual microphone",
                 duplex(
                     Direction {
                         output: Some("translated".into()),
-                        ..Direction::new("alsa_input.mic", "en", "paid")
+                        ..Direction::new("call_out", "alsa_input.mic", "en", "paid")
                     },
-                    Direction::new("translated", "ru", "free"),
+                    Direction::new("echo", "translated", "ru", "free"),
                 ),
-                "profiles.video: feedback loop: direction A plays into `translated_play`, which direction B captures",
+                "profiles.video: feedback loop: direction call_out plays into `translated_play`, which direction echo captures",
             ),
             (
                 "sink monitor as source",
                 with_direction(|d| d.input = "video_in.monitor".into()),
-                "profiles.video.A.input: use the sink name `video_in`, not its monitor",
+                "profiles.video.tv.input: use the sink name `video_in`, not its monitor",
             ),
             (
                 "own output captured",
                 with_direction(|d| d.output = Some("video_in".into())),
-                "profiles.video: feedback loop: direction A plays into `video_in`, which direction A captures",
+                "profiles.video: feedback loop: direction tv plays into `video_in`, which direction tv captures",
             ),
             (
                 "plain remote session endpoint",
@@ -898,7 +938,7 @@ mod tests {
                     d.source_language = Some("en".into());
                     d.voice = Some("Kore".into());
                 }),
-                "profiles.video.A.voice: option `voice` is not supported by provider `subs`",
+                "profiles.video.tv.voice: option `voice` is not supported by provider `subs`",
             ),
             (
                 "echo unsupported",
@@ -907,7 +947,7 @@ mod tests {
                     d.source_language = Some("en".into());
                     d.echo_target_language = true;
                 }),
-                "profiles.video.A.echo_target_language: option `echo_target_language` is not supported by provider `subs`",
+                "profiles.video.tv.echo_target_language: option `echo_target_language` is not supported by provider `subs`",
             ),
             (
                 "output on transcript-only",
@@ -916,7 +956,7 @@ mod tests {
                     d.source_language = Some("en".into());
                     d.output = Some("translated".into());
                 }),
-                "profiles.video.A.output: option `output` is not supported by provider `subs`",
+                "profiles.video.tv.output: option `output` is not supported by provider `subs`",
             ),
             (
                 "speed on transcript-only",
@@ -925,22 +965,22 @@ mod tests {
                     d.source_language = Some("en".into());
                     d.playback_speed = 1.5;
                 }),
-                "profiles.video.A.playback_speed: option `playback_speed` is not supported by provider `subs`",
+                "profiles.video.tv.playback_speed: option `playback_speed` is not supported by provider `subs`",
             ),
             (
                 "source language unsupported",
                 with_direction(|d| d.source_language = Some("de".into())),
-                "profiles.video.A.source_language: option `source_language` is not supported by provider `gemini`",
+                "profiles.video.tv.source_language: option `source_language` is not supported by provider `gemini`",
             ),
             (
                 "source language required",
                 with_direction(|d| d.key = "subs".into()),
-                "profiles.video.A.source_language: provider `subs` requires `source_language`",
+                "profiles.video.tv.source_language: provider `subs` requires `source_language`",
             ),
             (
                 "target outside list",
                 with_direction(|d| d.target_language = "xx".into()),
-                "profiles.video.A.target_language: `xx` is not supported by provider `gemini`",
+                "profiles.video.tv.target_language: `xx` is not supported by provider `gemini`",
             ),
         ];
         for (rule, config, expected) in cases {
@@ -981,13 +1021,13 @@ mod tests {
     #[test]
     fn nan_in_toml_is_rejected() {
         let config: Config = toml::from_str(
-            "[[profiles]]\nname = \"v\"\n[[profiles.directions]]\ninput = \"s\"\ntarget_language = \"ru\"\nkey = \"k\"\nplayback_speed = nan\n",
+            "[[profiles]]\nname = \"v\"\n[[profiles.directions]]\nid = \"tv\"\ninput = \"s\"\ntarget_language = \"ru\"\nkey = \"k\"\nplayback_speed = nan\n",
         )
         .unwrap();
         assert!(
             errors(&config)
                 .iter()
-                .any(|e| e.starts_with("profiles.v.A.playback_speed"))
+                .any(|e| e.starts_with("profiles.v.tv.playback_speed"))
         );
     }
 
@@ -1097,23 +1137,27 @@ mod tests {
         let mut c = base();
         c.devices[0].passthrough = Some("H".into());
 
-        // Loop via a second direction: A plays into `video_in` -> `H`, B captures `H`.
+        // Loop via a second direction: call_out plays into `video_in` -> `H`, call_in captures `H`.
         c.profiles[0].directions = vec![
             Direction {
                 output: Some("video_in".into()),
-                ..Direction::new("alsa_input.mic", "en", "paid")
+                ..Direction::new("call_out", "alsa_input.mic", "en", "paid")
             },
-            Direction::new("H", "ru", "free"),
+            Direction::new("call_in", "H", "ru", "free"),
         ];
         let errs = errors(&c);
         assert_eq!(errs.len(), 1, "{errs:?}");
         assert!(
-            errs[0].contains("`video_in` to `H`") && errs[0].contains("direction B captures"),
+            errs[0].contains("`video_in` to `H`") && errs[0].contains("direction call_in captures"),
             "{errs:?}"
         );
 
+        // Disabled direction is ignored by passthrough feedback check.
+        c.profiles[0].directions[1].enabled = false;
+        assert!(errors(&c).is_empty(), "disabled direction ignored");
+
         // Loop via the resolved default output: direction captures `H`, default output is `video_in`.
-        c.profiles[0].directions = vec![Direction::new("H", "ru", "free")];
+        c.profiles[0].directions = vec![Direction::new("tv", "H", "ru", "free")];
         assert!(errors(&c).is_empty(), "explicit outputs have no loop");
         let runtime_errs = check_profile_feedback(&c, &c.profiles[0], Some("video_in"));
         assert_eq!(runtime_errs.len(), 1, "{runtime_errs:?}");
@@ -1135,18 +1179,18 @@ mod tests {
         // Different input -> warning.
         c.profiles[0].directions = vec![Direction {
             output: Some("translated".into()),
-            ..Direction::new("alsa_input.headset", "en", "paid")
+            ..Direction::new("call_out", "alsa_input.headset", "en", "paid")
         }];
         let warnings = different_mic_warnings(&c, &c.profiles[0], None);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert_eq!(warnings[0].0, 'A');
+        assert_eq!(warnings[0].0, "call_out");
         assert!(warnings[0].1.contains("alsa_input.builtin"), "{warnings:?}");
 
         // Matching input -> no warning.
         c.profiles[0].directions[0].input = "alsa_input.builtin".into();
         assert_eq!(
             different_mic_warnings(&c, &c.profiles[0], None),
-            [] as [(char, String); 0]
+            [] as [(String, String); 0]
         );
     }
 }

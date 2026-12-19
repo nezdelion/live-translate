@@ -12,6 +12,7 @@
 mod chain;
 mod conflicts;
 mod devices;
+mod directions;
 mod drafts;
 mod endpoints;
 mod failures;
@@ -40,6 +41,7 @@ const VIDEO_PROFILE: &str = r#"
 [[profiles]]
 name = "video"
 [[profiles.directions]]
+id = "tv"
 input = "e2e_in"
 target_language = "ru"
 key = "paid"

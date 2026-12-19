@@ -22,6 +22,7 @@ const PROFILE: &str = r#"
 [[profiles]]
 name = "outage"
 [[profiles.directions]]
+id = "tv"
 input = "e2e_src"
 target_language = "ru"
 key = "paid"

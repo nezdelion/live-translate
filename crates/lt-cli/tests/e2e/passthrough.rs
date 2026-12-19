@@ -498,11 +498,13 @@ fn duplex_passthrough_fallback_recovery_stop_flush_and_zero_volume() {
 [[profiles]]
 name = "call"
 [[profiles.directions]]
+id = "call_in"
 input = "lt_listen"
 target_language = "ru"
 key = "paid"
 output = "e2e_hp"
 [[profiles.directions]]
+id = "call_out"
 input = "e2e_mic_src"
 target_language = "en"
 key = "free"
@@ -553,8 +555,8 @@ output = "lt_speak"
 
     // Start duplex run -> both drop to 15%.
     let mut lt = sb.lt(&["run", "call"]).spawn();
-    lt.wait_for_line("A waiting for sound", 10 * SECOND);
-    lt.wait_for_line("B waiting for sound", 10 * SECOND);
+    lt.wait_for_line("call_in waiting for sound", 10 * SECOND);
+    lt.wait_for_line("call_out waiting for sound", 10 * SECOND);
     wait_until("both passthroughs at 15%", 5 * SECOND, || {
         let va = audio
             .sample_passthrough_streams("lt_listen")

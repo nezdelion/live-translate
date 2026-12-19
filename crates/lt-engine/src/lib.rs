@@ -155,6 +155,18 @@ impl Ctx {
                 after: Box::new(after),
                 renamed,
                 recreated,
+                keys_changed: Vec::new(),
+            });
+        }
+    }
+
+    pub(crate) fn notify_changed_keys(&self, after: Config, keys_changed: Vec<String>) {
+        if let Some(tx) = self.commands.upgrade() {
+            let _ = tx.send(Command::Changed {
+                after: Box::new(after),
+                renamed: None,
+                recreated: Vec::new(),
+                keys_changed,
             });
         }
     }
@@ -204,6 +216,7 @@ pub fn start(deps: Deps) -> EngineHandle {
             host: deps.host,
             kinds: deps.kinds,
             paths: deps.paths,
+            active_lease: Arc::new(Mutex::new(None)),
         },
         secrets: deps.secrets,
         audio: deps.audio,
@@ -456,7 +469,7 @@ impl EngineHandle {
         .await
     }
 
-    /// Saves changes to an existing profile; a running profile restarts with them.
+    /// Saves changes to an existing profile; a running profile applies them per direction.
     pub async fn update_profile(&self, profile: Profile) -> Result<(), ApiError> {
         self.op(move |ctx| {
             mutate(ctx, |c| {
@@ -464,6 +477,42 @@ impl EngineHandle {
                 *profile_mut(c, &name)? = profile;
                 Ok(())
             })
+        })
+        .await
+    }
+
+    /// Switches one direction of `profile` on or off under the state lock.
+    pub async fn set_direction_enabled(
+        &self,
+        profile: &str,
+        id: &str,
+        enabled: bool,
+    ) -> Result<(), ApiError> {
+        let (profile, id) = (profile.to_owned(), id.to_owned());
+        self.op(move |ctx| {
+            let tx = ctx.store.begin()?;
+            let before = tx.config()?;
+            let mut after = before.clone();
+            let p = profile_mut(&mut after, &profile)?;
+            let dir = p
+                .directions
+                .iter_mut()
+                .find(|d| d.id == id)
+                .ok_or_else(|| {
+                    ApiError::NotFound(format!("no direction `{id}` in profile `{profile}`"))
+                })?;
+            if let Some(run) = tx.other_run()
+                && run.profile.as_deref() == Some(profile.as_str())
+            {
+                return Err(ApiError::RunElsewhere(run.clone()));
+            }
+            if dir.enabled == enabled {
+                return Ok(());
+            }
+            dir.enabled = enabled;
+            tx.save(&before, &after)?;
+            ctx.notify_changed(after, None, Vec::new());
+            Ok(())
         })
         .await
     }

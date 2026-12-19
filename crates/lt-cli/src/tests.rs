@@ -44,6 +44,7 @@ description = "Video"
 [[profiles]]
 name = "video"
 [[profiles.directions]]
+id = "tv"
 input = "video_in"
 target_language = "ru"
 key = "paid"
@@ -327,7 +328,17 @@ async fn key_values_come_from_the_prompt_only() {
 async fn profile_commands() {
     let env = Env::new();
     assert_eq!(env.lt("profiles show video").await, OK);
-    assert!(env.screen.out().contains("A: video_in -> ru (key paid)"));
+    assert!(env.screen.out().contains("tv: video_in -> ru (key paid)"));
+    assert_eq!(env.lt("profiles disable video tv").await, OK);
+    assert_eq!(env.lt("profiles show video").await, OK);
+    assert!(
+        env.screen
+            .out()
+            .contains("tv: video_in -> ru (key paid) [off]")
+    );
+    assert_eq!(env.lt("profiles enable video tv").await, OK);
+    assert_eq!(env.lt("profiles disable video nope").await, FAILED);
+    assert!(env.screen.err().contains("nope"));
     assert_eq!(env.lt("profiles rename video film").await, OK);
     assert_eq!(env.lt("profiles list").await, OK);
     assert!(env.screen.out().contains("film  video_in -> ru"));
@@ -408,14 +419,14 @@ async fn run_prints_transcripts_and_stops_on_ctrl_c() {
         s.emit(SessionEvent::Heard("hello".into()));
         s.emit(SessionEvent::Said("привет".into()));
     });
-    until(|| env.screen.out().contains("A said: привет")).await;
+    until(|| env.screen.out().contains("tv said: привет")).await;
     env.screen.interrupt.notify_one();
     assert_eq!(running.await.unwrap(), OK);
 
-    let line = regex::Regex::new(r"(?m)^\[\d\d:\d\d:\d\d\] A heard: hello$").unwrap();
+    let line = regex::Regex::new(r"(?m)^\[\d\d:\d\d:\d\d\] tv heard: hello$").unwrap();
     let out = env.screen.out();
     assert!(line.is_match(&out), "{out}");
-    assert!(out.contains("usage:\n  A (key paid): sent 0.1 s"), "{out}");
+    assert!(out.contains("usage:\n  tv (key paid): sent 0.1 s"), "{out}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -428,7 +439,7 @@ async fn fatal_error_prints_the_error_and_usage_with_exit_1() {
     assert!(
         env.screen
             .err()
-            .contains("error: direction A (key `paid`): invalid key: API key not valid")
+            .contains("error: direction tv (key `paid`): invalid key: API key not valid")
     );
     assert!(env.screen.out().contains("usage:"));
 }
@@ -915,7 +926,7 @@ async fn fatal_run_error_names_direction_key_kind_and_reason() {
     env.kind.script(lt_testkit::Connect::Fail(fatal()));
     let cli = tokio::spawn(async move { lt_with(engine, screen, "run video").await });
     tokio::time::timeout(Duration::from_secs(3), async {
-        while !env.screen.out().contains("A waiting for sound") {
+        while !env.screen.out().contains("tv waiting for sound") {
             tokio::task::yield_now().await;
         }
         env.audio.feed("video_in").send(chunk(1, true)).unwrap();
@@ -925,9 +936,57 @@ async fn fatal_run_error_names_direction_key_kind_and_reason() {
     assert_eq!(cli.await.unwrap(), FAILED);
     let err = env.screen.err();
     assert!(
-        err.contains("error: direction A (key `paid`): invalid key: API key not valid"),
+        err.contains("error: direction tv (key `paid`): invalid key: API key not valid"),
         "stderr: {err}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_direction_fatal_exits_1_after_ctrl_c_and_other_process_switch_exits_3() {
+    let two_cfg = format!(
+        "{CONFIG}\n\
+        [[devices]]\nid = \"call_in\"\nkind = \"speaker\"\ndescription = \"Call\"\n\
+        [[profiles]]\nname = \"home\"\n\
+        [[profiles.directions]]\nid = \"tv\"\ninput = \"video_in\"\ntarget_language = \"ru\"\nkey = \"paid\"\n\
+        [[profiles.directions]]\nid = \"call_in\"\ninput = \"call_in\"\ntarget_language = \"en\"\nkey = \"free\"\n"
+    );
+    let env = Env::with(Some(&two_cfg), "fake");
+    let running = env.spawn("run home");
+    until(|| {
+        env.screen.out().contains("tv waiting for sound")
+            && env.screen.out().contains("call_in waiting for sound")
+    })
+    .await;
+    env.audio.feed("video_in").send(chunk(1, true)).unwrap();
+    until(|| env.kind.session_count() == 1).await;
+    env.audio.feed("call_in").send(chunk(2, true)).unwrap();
+    until(|| env.kind.session_count() == 2).await;
+
+    // `tv` hits a fatal error; `call_in` keeps translating until Ctrl+C.
+    env.kind.with_session(0, |s| s.fail(fatal()));
+    until(|| env.screen.err().contains("direction tv (key `paid`)")).await;
+    env.kind
+        .with_session(1, |s| s.emit(SessionEvent::Said("still alive".into())));
+    until(|| env.screen.out().contains("call_in said: still alive")).await;
+    env.screen.interrupt.notify_one();
+    assert_eq!(running.await.unwrap(), FAILED);
+    assert!(env.screen.out().contains("usage:"));
+
+    // Another process running `video` makes `profiles disable` exit 3.
+    let foreign = Env::new();
+    let _lease = lt_engine::ports::HostServices::acquire_run_lease(
+        &*foreign.host,
+        &lt_engine::ports::RunInfo {
+            pid: 42424,
+            run_id: 1,
+            profile: Some("video".into()),
+            endpoints: vec!["video_in".into()],
+            keys: vec!["paid".into()],
+            providers: vec!["gemini".into()],
+        },
+    )
+    .unwrap();
+    assert_eq!(foreign.lt("profiles disable video tv").await, RUN_ELSEWHERE);
 }
 
 #[tokio::test]
@@ -1061,5 +1120,90 @@ async fn passthrough_cli_commands_list_rows_and_single_key_check() {
         env.screen.err().contains("unknown key `nope`"),
         "{}",
         env.screen.err()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn run_summary_does_not_attribute_accumulated_paid_cost_to_the_current_free_key() {
+    use lt_engine::api::{Delivery, DirectionState, EventKind};
+
+    // Key names differ from tier names so a free-tier warning cannot match a key.
+    let cfg = CONFIG
+        .replace("[keys.paid]", "[keys.work]")
+        .replace("key = \"paid\"", "key = \"work\"")
+        .replace("[keys.free]", "[keys.trial]");
+    let env = Env::with(Some(&cfg), FAKE);
+    let engine = env.engine();
+    let mut events = engine.subscribe();
+    let cli = {
+        let engine = engine.clone();
+        let screen = env.screen.clone();
+        tokio::spawn(async move { lt_with(engine, screen, "run video").await })
+    };
+    let paid_cost = tokio::time::timeout(Duration::from_secs(5), async {
+        while !matches!(
+            events.recv().await,
+            Some(Delivery::Event(e))
+                if matches!(&e.kind, EventKind::State { direction, state: DirectionState::Idle, .. } if direction == "tv")
+        ) {}
+        env.audio.feed("video_in").send(chunk(1, true)).unwrap();
+        while env.kind.session_count() == 0 {
+            tokio::task::yield_now().await;
+        }
+        env.kind.with_session(0, |s| s.emit(SessionEvent::Audio(vec![1; 24_000])));
+        loop {
+            let status = engine.status().await.run.unwrap();
+            let cost = status.directions[0].usage.cost.estimate_usd;
+            if status.directions[0].usage.usage.received > 0.0 && status.directions[0].usage.usage.sent > 0.0 {
+                break cost;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(paid_cost > 0.0001);
+
+    let mut profile = engine.profiles().await.unwrap().pop().unwrap();
+    profile.directions[0].key = "trial".into();
+    engine.update_profile(profile).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let status = engine.status().await.run.unwrap();
+            let direction = &status.directions[0];
+            if direction.usage.key == "trial" && direction.state == DirectionState::Idle {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    env.screen.interrupt.notify_one();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), cli)
+            .await
+            .unwrap()
+            .unwrap(),
+        OK
+    );
+
+    let out = env.screen.out();
+    let (_, summary) = out.rsplit_once("usage:").expect("final usage summary");
+    let estimate = format!("${paid_cost:.4}");
+    assert!(
+        summary.contains("tv") && summary.contains(&estimate),
+        "{out}"
+    );
+    // A summary may omit key labels or distinguish current and billed keys.
+    // With only paid audio it must not identify trial as the sole key.
+    let has_key = |key: &str| {
+        summary
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word == key)
+    };
+    assert!(
+        !has_key("trial") || has_key("work") || summary.contains("current key trial"),
+        "{out}"
     );
 }

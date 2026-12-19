@@ -1,4 +1,5 @@
 mod direction;
+mod directions;
 mod engine;
 mod harness;
 mod lease;
@@ -33,7 +34,7 @@ fn replace(name: &str, value: &str) -> AddKey {
 fn profile(name: &str, source: &str, key: &str) -> Profile {
     Profile {
         name: name.into(),
-        directions: vec![Direction::new(source, "ru", key)],
+        directions: vec![Direction::new("main", source, "ru", key)],
     }
 }
 

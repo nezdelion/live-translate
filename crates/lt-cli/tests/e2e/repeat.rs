@@ -182,7 +182,7 @@ fn env_key(sb: &Sandbox) {
 
 const ENV: &[(&str, &str)] = &[("E2E_ENV_KEY", "e2e-dummy-row-value")];
 const VIDEO_APPEND: &str = "cat >> \"$1\" <<'EOF'\n\
-[[profiles]]\nname = \"video\"\n[[profiles.directions]]\ninput = \"e2e_in\"\ntarget_language = \"ru\"\nkey = \"paid\"\nEOF";
+[[profiles]]\nname = \"video\"\n[[profiles.directions]]\nid = \"tv\"\ninput = \"e2e_in\"\ntarget_language = \"ru\"\nkey = \"paid\"\nEOF";
 
 const ROWS: &[Row] = &[
     Row {

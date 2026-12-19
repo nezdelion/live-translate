@@ -213,12 +213,12 @@ pub fn profile_line(profile: &Profile) -> String {
 
 pub fn profile(profile: &Profile) -> String {
     let mut text = format!("profile {}\n", profile.name);
-    for (index, d) in profile.directions.iter().enumerate() {
-        let label = lt_engine::config::direction_label(index);
+    for d in &profile.directions {
+        let off = if d.enabled { "" } else { " [off]" };
         let _ = writeln!(
             text,
-            "{label}: {} -> {} (key {})",
-            d.input, d.target_language, d.key
+            "{}: {} -> {} (key {}){off}",
+            d.id, d.input, d.target_language, d.key
         );
         let option = |name: &str, value: Option<&str>| {
             value.map_or_else(String::new, |v| format!("   {name}: {v}\n"))
@@ -241,11 +241,24 @@ pub fn profile(profile: &Profile) -> String {
 pub fn usage(list: &[DirectionUsage]) -> String {
     let mut text = String::from("usage:");
     for u in list {
-        let _ = write!(
-            text,
-            "\n  {} (key {}): sent {:.1} s, received {:.1} s, estimated ${:.4}",
-            u.direction, u.key, u.usage.sent, u.usage.received, u.cost.estimate_usd
-        );
+        if u.keys.is_empty() {
+            let _ = write!(
+                text,
+                "\n  {} (key {}): sent {:.1} s, received {:.1} s, estimated ${:.4}",
+                u.direction, u.key, u.usage.sent, u.usage.received, u.cost.estimate_usd
+            );
+        } else {
+            let _ = write!(
+                text,
+                "\n  {} (current key {}; usage from {}): sent {:.1} s, received {:.1} s, estimated ${:.4}",
+                u.direction,
+                u.key,
+                u.keys.join(", "),
+                u.usage.sent,
+                u.usage.received,
+                u.cost.estimate_usd
+            );
+        }
         if let Some(note) = u.cost.note() {
             let _ = write!(text, " ({note})");
         }

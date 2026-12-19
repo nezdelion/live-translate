@@ -16,6 +16,7 @@ const CALL_PROFILE: &str = r#"
 [[profiles]]
 name = "call"
 [[profiles.directions]]
+id = "call"
 input = "e2e_in"
 target_language = "en"
 key = "paid"

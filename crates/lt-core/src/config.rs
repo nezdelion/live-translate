@@ -186,10 +186,17 @@ pub struct Profile {
     pub directions: Vec<Direction>,
 }
 
+/// Direction id used for ad-hoc runs.
+pub const ADHOC_DIRECTION_ID: &str = "adhoc";
+
 /// One translation direction: input endpoint -> provider of `key` -> output endpoint.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Direction {
+    pub id: String,
+    /// Whether this direction runs when its profile is active.
+    #[serde(default = "default_enabled", skip_serializing_if = "is_true")]
+    pub enabled: bool,
     pub input: String,
     /// Spoken language of the input; only for providers that need it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -216,6 +223,15 @@ pub struct Direction {
     pub close_after_silence_s: f64,
 }
 
+fn default_enabled() -> bool {
+    true
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if passes `&T`
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
 fn default_playback_speed() -> f64 {
     1.0
 }
@@ -230,8 +246,10 @@ fn default_close_after_silence_s() -> f64 {
 
 impl Direction {
     /// A direction with every option at its default.
-    pub fn new(input: &str, target_language: &str, key: &str) -> Self {
+    pub fn new(id: &str, input: &str, target_language: &str, key: &str) -> Self {
         Self {
+            id: id.to_owned(),
+            enabled: true,
             input: input.to_owned(),
             source_language: None,
             target_language: target_language.to_owned(),
@@ -244,14 +262,6 @@ impl Direction {
             close_after_silence_s: default_close_after_silence_s(),
         }
     }
-}
-
-/// Label of the direction at `index` in a profile: `A`, `B`.
-pub fn direction_label(index: usize) -> char {
-    u8::try_from(index)
-        .ok()
-        .filter(|&i| i < 26)
-        .map_or('?', |i| (b'A' + i) as char)
 }
 
 #[cfg(test)]
@@ -297,6 +307,7 @@ description = "Translated Микрофон"
 name = "call"
 
 [[profiles.directions]]
+id = "call_out"
 input = "alsa_input.usb"
 target_language = "en"
 key = "paid"
@@ -307,6 +318,7 @@ silence_threshold_db = -45.0
 close_after_silence_s = 60.0
 
 [[profiles.directions]]
+id = "call_in"
 input = "call_in"
 target_language = "ru"
 key = "p2"
@@ -333,6 +345,7 @@ echo_target_language = true
 [[profiles]]
 name = "video"
 [[profiles.directions]]
+id = "tv"
 input = "video_in"
 target_language = "ru"
 key = "free"
@@ -341,9 +354,11 @@ key = "free"
         .unwrap();
         assert_eq!(
             config.profiles[0].directions,
-            [Direction::new("video_in", "ru", "free")]
+            [Direction::new("tv", "video_in", "ru", "free")]
         );
         let d = &config.profiles[0].directions[0];
+        assert_eq!(d.id, "tv");
+        assert!(d.enabled);
         assert_eq!(
             (
                 d.playback_speed,
@@ -357,11 +372,32 @@ key = "free"
             (&d.output, &d.voice, &d.source_language),
             (&None, &None, &None)
         );
+        // `enabled = true` is omitted when serializing.
+        let serialized = toml::to_string(&config).unwrap();
+        assert!(!serialized.contains("enabled"), "{serialized}");
+    }
+
+    #[test]
+    fn direction_without_id_is_rejected_with_line() {
+        let text = "[[profiles]]\nname = \"video\"\n[[profiles.directions]]\ninput = \"video_in\"\ntarget_language = \"ru\"\nkey = \"free\"\n";
+        let err = toml::from_str::<Config>(text).unwrap_err().to_string();
+        assert!(err.contains("missing field `id`"), "{err}");
+        assert!(err.contains("line 3"), "{err}");
+    }
+
+    #[test]
+    fn disabled_direction_round_trips() {
+        let text = "[[profiles]]\nname = \"home\"\n[[profiles.directions]]\nid = \"tv\"\nenabled = false\ninput = \"video_in\"\ntarget_language = \"ru\"\nkey = \"free\"\n";
+        let config: Config = toml::from_str(text).unwrap();
+        assert!(!config.profiles[0].directions[0].enabled);
+        let serialized = toml::to_string(&config).unwrap();
+        assert!(serialized.contains("enabled = false"), "{serialized}");
+        assert_eq!(toml::from_str::<Config>(&serialized).unwrap(), config);
     }
 
     #[test]
     fn earlier_key_names_are_rejected() {
-        let direction = "[[profiles]]\nname = \"v\"\n[[profiles.directions]]\ninput = \"a\"\ntarget_language = \"ru\"\nkey = \"k\"\n";
+        let direction = "[[profiles]]\nname = \"v\"\n[[profiles.directions]]\nid = \"d\"\ninput = \"a\"\ntarget_language = \"ru\"\nkey = \"k\"\n";
         let cases = [
             (
                 format!("{direction}source = \"a\"\n"),

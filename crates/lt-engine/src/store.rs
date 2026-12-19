@@ -9,11 +9,11 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use lt_core::api::{ApiError, Draft};
-use lt_core::config::{Config, Provider};
-use lt_core::ports::{Guard, HostError, HostServices, RunInfo, WriteOutcome};
+use lt_core::api::{ApiError, Draft, RunId};
+use lt_core::config::{Config, Direction, Provider};
+use lt_core::ports::{Guard, HostError, HostServices, RunInfo, RunLease, WriteOutcome};
 use lt_core::provider::ProviderRegistry;
 use lt_core::validate::{ValidationError, check_provider_removal, validate};
 use serde::{Deserialize, Serialize};
@@ -28,10 +28,18 @@ pub struct Paths {
     pub keys: PathBuf,
 }
 
+/// Active run lease owned by this process, guarded under `state_lock` for updates.
+pub(crate) struct ActiveLease {
+    pub run_id: RunId,
+    pub lease: Box<dyn RunLease>,
+    pub last_published: RunInfo,
+}
+
 pub(crate) struct Store {
     pub host: Arc<dyn HostServices>,
     pub kinds: ProviderRegistry,
     pub paths: Paths,
+    pub active_lease: Arc<Mutex<Option<ActiveLease>>>,
 }
 
 /// Engine-owned key state, never exported or meant for hand editing.
@@ -257,6 +265,62 @@ impl Tx<'_> {
         self.commit(before, after)
     }
 
+    /// Saves `last_profile` without touching the active run's lease reservation.
+    pub fn save_last_profile(&self, before: &Config, after: &Config) -> Result<(), ApiError> {
+        self.store.check(after)?;
+        if let Some(run) = self.other_run() {
+            guard_run(run, before, after)?;
+        }
+        if before == after {
+            return Ok(());
+        }
+        let text = toml::to_string(after).expect("config serializes");
+        self.store.write(&self.store.paths.config, text.as_bytes())
+    }
+
+    /// Reserves resources for any added or changed enabled directions in `after` in `run.json`
+    /// before writing `config.toml` under the already-held `state_lock`, rolling back `run.json`
+    /// if the write fails.
+    fn write_config(
+        &self,
+        before: Option<&Config>,
+        after: &Config,
+        bytes: &[u8],
+    ) -> Result<(), ApiError> {
+        let reserved = {
+            let mut guard = self.store.active_lease.lock().expect("active lease");
+            if let Some(active) = guard.as_mut() {
+                let merged = merge_run_info(&active.last_published, before, after);
+                if merged == active.last_published {
+                    None
+                } else {
+                    active.lease.update(&merged).map_err(host_error)?;
+                    let previous = std::mem::replace(&mut active.last_published, merged);
+                    Some((active.run_id, previous))
+                }
+            } else {
+                None
+            }
+        };
+        let result = self.store.write(&self.store.paths.config, bytes);
+        if result.is_err()
+            && let Some((run_id, previous)) = reserved
+        {
+            let mut guard = self.store.active_lease.lock().expect("active lease");
+            if let Some(active) = guard.as_mut()
+                && active.run_id == run_id
+            {
+                match active.lease.update(&previous) {
+                    Ok(()) => active.last_published = previous,
+                    Err(e) => {
+                        tracing::warn!("restoring run lease after failed config save: {e}");
+                    }
+                }
+            }
+        }
+        result
+    }
+
     /// Saves an already validated `after`, unless it changes what another process runs.
     pub fn commit(&self, before: &Config, after: &Config) -> Result<(), ApiError> {
         if let Some(run) = self.other_run() {
@@ -269,7 +333,7 @@ impl Tx<'_> {
             return Ok(());
         }
         let text = toml::to_string(after).expect("config serializes");
-        self.store.write(&self.store.paths.config, text.as_bytes())
+        self.write_config(Some(before), after, text.as_bytes())
     }
 
     /// Replaces the config with a draft exported from the current revision.
@@ -308,7 +372,7 @@ impl Tx<'_> {
                 return Err(ApiError::RunElsewhere(run.clone()));
             }
             let text = toml::to_string(&after).expect("config serializes");
-            self.store.write(path, text.as_bytes())?;
+            self.write_config(None, &after, text.as_bytes())?;
             return Ok(after);
         };
         if before.devices != after.devices {
@@ -330,6 +394,57 @@ impl Tx<'_> {
         self.commit(&before, &after)?;
         Ok(after)
     }
+}
+
+/// Unions the currently reserved run resources with the keys, providers, and endpoints of
+/// enabled directions in the running profile of `after` that were added or changed relative to
+/// `before`.
+fn merge_run_info(current: &RunInfo, before: Option<&Config>, after: &Config) -> RunInfo {
+    let mut merged = current.clone();
+    if let Some(profile_name) = &current.profile
+        && let Some(profile) = after.profiles.iter().find(|p| p.name == *profile_name)
+    {
+        let before_profile =
+            before.and_then(|c| c.profiles.iter().find(|p| p.name == *profile_name));
+        let enabled: Vec<Direction> = profile
+            .directions
+            .iter()
+            .filter(|d| {
+                d.enabled
+                    && match (before, before_profile) {
+                        (Some(b), Some(bp)) => {
+                            let prev = bp.directions.iter().find(|p| p.id == d.id);
+                            crate::actor::direction_changed(prev, d, b, after, &[])
+                        }
+                        _ => true,
+                    }
+            })
+            .cloned()
+            .collect();
+        for d in &enabled {
+            if !merged.keys.contains(&d.key) {
+                merged.keys.push(d.key.clone());
+            }
+            if let Some(key) = after.keys.get(&d.key)
+                && !merged.providers.contains(&key.provider)
+            {
+                merged.providers.push(key.provider.clone());
+            }
+        }
+        for ep in crate::devices::endpoints(after, &enabled) {
+            if !merged.endpoints.contains(&ep) {
+                merged.endpoints.push(ep);
+            }
+        }
+    }
+    for key_name in &current.keys {
+        if let Some(key) = after.keys.get(key_name)
+            && !merged.providers.contains(&key.provider)
+        {
+            merged.providers.push(key.provider.clone());
+        }
+    }
+    merged
 }
 
 /// Refuses a change to anything `run` uses: its profile, endpoints, keys or providers.
@@ -516,15 +631,11 @@ fn index_lines(text: &str) -> HashMap<String, usize> {
                             if field == "directions"
                                 && let TomlNode::Array(dirs) = val.get_ref()
                             {
-                                for (i, dir) in dirs.iter().enumerate() {
-                                    let label = if i < 2 {
-                                        lt_core::config::direction_label(i).to_string()
-                                    } else {
-                                        format!("directions[{i}]")
-                                    };
-                                    let dir_path = format!("{path}.{label}");
-                                    lines.insert(dir_path.clone(), line_of(dir.span().start));
+                                for dir in dirs {
                                     if let TomlNode::Table(dir_fields) = dir.get_ref() {
+                                        let id = str_field(dir_fields, "id").unwrap_or("");
+                                        let dir_path = format!("{path}.{id}");
+                                        lines.insert(dir_path.clone(), line_of(dir.span().start));
                                         for (dfield, dval) in dir_fields {
                                             lines.insert(
                                                 format!("{dir_path}.{dfield}"),

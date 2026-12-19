@@ -377,13 +377,13 @@ async fn l05_oversize_profile_returns_validation_errors() {
     let mut config = h.config();
     config.profiles[0].directions.resize(
         192,
-        lt_core::config::Direction::new("video_in", "ru", "paid"),
+        lt_core::config::Direction::new("tv", "video_in", "ru", "paid"),
     );
     let text = toml::to_string(&config).unwrap();
     let result = h.engine.apply_draft(Draft { text, ..draft }).await;
     assert!(
-        matches!(&result, Err(ApiError::Invalid(errors)) if errors.iter().any(|e| e.message.contains("one or two"))),
-        "expected a direction count validation error, got {result:?}"
+        matches!(&result, Err(ApiError::Invalid(errors)) if errors.iter().any(|e| e.message.contains("duplicate direction id"))),
+        "expected duplicate direction id validation errors, got {result:?}"
     );
 }
 
@@ -394,13 +394,13 @@ async fn r23_invalid_speed_reports_its_line_in_inline_and_quoted_toml() {
         (
             "inline profile array",
             format!(
-                "profiles = [{{name = \"video\", directions = [{{input = \"video_in\", target_language = \"ru\", key = \"paid\", playback_speed = 4.0}}]}}]\n{definitions}"
+                "profiles = [{{name = \"video\", directions = [{{id = \"tv\", input = \"video_in\", target_language = \"ru\", key = \"paid\", playback_speed = 4.0}}]}}]\n{definitions}"
             ),
         ),
         (
             "inline direction array",
             format!(
-                "{definitions}[[profiles]]\nname = \"video\"\ndirections = [\n    {{input = \"video_in\", target_language = \"ru\", key = \"paid\", playback_speed = 4.0}},\n]\n"
+                "{definitions}[[profiles]]\nname = \"video\"\ndirections = [\n    {{id = \"tv\", input = \"video_in\", target_language = \"ru\", key = \"paid\", playback_speed = 4.0}},\n]\n"
             ),
         ),
         (
@@ -415,7 +415,7 @@ async fn r23_invalid_speed_reports_its_line_in_inline_and_quoted_toml() {
         let h = Harness::new(Some(&text));
         let diagnostic = h.engine.profiles().await.unwrap_err().to_string();
         assert!(
-            diagnostic.contains("profiles.video.A.playback_speed"),
+            diagnostic.contains("profiles.video.tv.playback_speed"),
             "{form}: {diagnostic}"
         );
         if !diagnostic.contains(&format!("{}:{line}:", h.paths.config.display())) {

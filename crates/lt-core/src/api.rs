@@ -48,6 +48,7 @@ pub struct Settings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DirectionState {
+    Off,
     Stopped,
     Starting,
     Idle,
@@ -74,10 +75,16 @@ pub struct Usage {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DirectionUsage {
-    pub direction: char,
+    pub direction: String,
     pub key: String,
+    /// Keys that accrued usage when different from `[key]` alone (empty otherwise).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<String>,
     pub usage: Usage,
     pub cost: Cost,
+    /// Whether this direction ended with a fatal error at any point during the run.
+    #[serde(default)]
+    pub fatal: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -90,7 +97,7 @@ pub enum Outcome {
 /// Why a run ended by itself. Never contains a key value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FatalError {
-    pub direction: Option<char>,
+    pub direction: Option<String>,
     pub key: Option<String>,
     pub kind: Option<ProviderErrorKind>,
     pub message: String,
@@ -117,27 +124,27 @@ pub enum EventKind {
         profile: Option<String>,
     },
     State {
-        direction: char,
+        direction: String,
         state: DirectionState,
         detail: Option<String>,
     },
     Transcript {
-        direction: char,
+        direction: String,
         kind: TranscriptKind,
         text: String,
     },
     TurnEnd {
-        direction: char,
+        direction: String,
     },
     Usage {
         usage: Vec<DirectionUsage>,
     },
     Warning {
-        direction: Option<char>,
+        direction: Option<String>,
         message: String,
     },
     Error {
-        direction: Option<char>,
+        direction: Option<String>,
         message: String,
     },
     Passthrough {
@@ -210,7 +217,7 @@ pub struct PassthroughStatus {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DirectionStatus {
-    pub direction: char,
+    pub direction: String,
     pub state: DirectionState,
     pub usage: DirectionUsage,
 }
@@ -220,6 +227,9 @@ pub struct RunStatus {
     pub run_id: RunId,
     pub profile: Option<String>,
     pub directions: Vec<DirectionStatus>,
+    /// Usage of directions that were removed from the profile during this run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_usage: Vec<DirectionUsage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

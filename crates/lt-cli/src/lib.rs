@@ -188,6 +188,14 @@ enum ProfilesCommand {
         old: String,
         new: String,
     },
+    Enable {
+        profile: String,
+        id: String,
+    },
+    Disable {
+        profile: String,
+        id: String,
+    },
     Delete {
         name: String,
         /// Succeed without changes when no such profile exists.
@@ -554,6 +562,14 @@ async fn profiles(
         ProfilesCommand::Rename { old, new } => {
             done(console, engine.rename_profile(&old, &new).await)
         }
+        ProfilesCommand::Enable { profile, id } => done(
+            console,
+            engine.set_direction_enabled(&profile, &id, true).await,
+        ),
+        ProfilesCommand::Disable { profile, id } => done(
+            console,
+            engine.set_direction_enabled(&profile, &id, false).await,
+        ),
         ProfilesCommand::Delete { name, if_exists } => removed(
             console,
             engine.delete_profile(&name).await.map(|()| Vec::new()),

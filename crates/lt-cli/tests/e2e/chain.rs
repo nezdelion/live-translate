@@ -21,12 +21,14 @@ const CALL_PROFILE: &str = r#"
 [[profiles]]
 name = "call"
 [[profiles.directions]]
+id = "call_out"
 input = "mic"
 target_language = "en"
 key = "e2e_stored"
 output = "vmic"
 close_after_silence_s = 10
 [[profiles.directions]]
+id = "call_in"
 input = "call_in"
 target_language = "ru"
 key = "e2e_env"
@@ -80,7 +82,7 @@ fn start_and_stop(sb: &Sandbox, args: &[&str], running: &str) -> Done {
 
 /// Sent and received seconds printed for `direction` in the usage summary.
 #[track_caller]
-fn printed_usage(done: &Done, direction: char) -> (f64, f64) {
+fn printed_usage(done: &Done, direction: &str) -> (f64, f64) {
     let start = format!("  {direction} (key ");
     let line = done
         .stdout
@@ -100,7 +102,7 @@ fn printed_usage(done: &Done, direction: char) -> (f64, f64) {
 /// Printed usage (rounded to 0.1 s) against the PCM the fake received and sent over all
 /// of a direction's sessions.
 #[track_caller]
-fn assert_usage_matches(done: &Done, direction: char, sessions: &[&Session]) {
+fn assert_usage_matches(done: &Done, direction: &str, sessions: &[&Session]) {
     let sent: f64 = sessions.iter().map(|s| s.received_secs()).sum();
     let received: f64 = sessions.iter().map(|s| s.sent_secs()).sum();
     let (printed_sent, printed_received) = printed_usage(done, direction);
@@ -463,9 +465,9 @@ fn profiles(j: &Journey) {
     let shown = sb.lt(&["profiles", "show", "call"]).run();
     shown.expect_code(0);
     for line in [
-        "A: mic -> en (key e2e_stored)",
+        "call_out: mic -> en (key e2e_stored)",
         "output: vmic",
-        "B: call_in -> ru (key e2e_env)",
+        "call_in: call_in -> ru (key e2e_env)",
         "output: call_out",
         "close_after_silence_s 10",
     ] {
@@ -571,7 +573,7 @@ fn video_run(j: &Journey) -> Result<(), String> {
     for text in ["heard: utterance", "said: ru utterance", "usage:"] {
         assert!(done.stdout.contains(text), "`{text}`:\n{done}");
     }
-    assert_usage_matches(&done, 'A', &[first, second]);
+    assert_usage_matches(&done, "tv", &[first, second]);
 
     start_and_stop(sb, &["run"], "profile `video`");
     framing
@@ -588,8 +590,8 @@ fn duplex_run(j: &Journey) {
     vmic.wait_linked(5 * SECOND);
     call_out.wait_linked(5 * SECOND);
     let mut lt = sb.lt(&["run", "call"]).spawn();
-    lt.wait_for_line("A waiting for sound", 10 * SECOND);
-    lt.wait_for_line("B waiting for sound", 10 * SECOND);
+    lt.wait_for_line("call_out waiting for sound", 10 * SECOND);
+    lt.wait_for_line("call_in waiting for sound", 10 * SECOND);
     // Phases: A only 1-4 s, B only 7-9 s, both 12-16 s (A) and 12.5-15 s (B), silence from
     // 21 s to the end at 27 s. Different lengths for A and B.
     let a_wav = tone_wav(
@@ -667,8 +669,8 @@ fn duplex_run(j: &Journey) {
         (440.0, 880.0),
     );
     // Totals per direction against the fake's PCM.
-    assert_usage_matches(&done, 'A', &[a]);
-    assert_usage_matches(&done, 'B', &[b]);
+    assert_usage_matches(&done, "call_out", &[a]);
+    assert_usage_matches(&done, "call_in", &[b]);
 }
 
 /// Part 4: ad-hoc run, last profile, rename, deletion, cleanup.

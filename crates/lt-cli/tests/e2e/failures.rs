@@ -1,8 +1,8 @@
 //! Fatal provider errors in a duplex run.
 //!
-//! A fatal error on one direction stops the whole profile: the other direction's queued
-//! audio is dropped at once, `lt` exits 1 naming the direction and the key, and nothing
-//! connects again.
+//! A fatal error on one direction stops only that direction: the other direction's queued
+//! audio continues playing without interruption, nothing connects again for the failed
+//! direction, and after Ctrl+C `lt` prints the summary and exits 1.
 
 use std::time::Duration;
 
@@ -13,18 +13,20 @@ use crate::{MARKER, sandbox};
 
 const SECOND: Duration = Duration::from_secs(1);
 
-/// A from sink `e2e_a` to `en` with key `paid` into `out_a`, B from `e2e_b` to `ru` with key
-/// `free` into `out_b`.
+/// `call_out` from sink `e2e_a` to `en` with key `paid` into `out_a`, `call_in` from `e2e_b`
+/// to `ru` with key `free` into `out_b`.
 const DUPLEX_PROFILE: &str = r#"
 [[profiles]]
 name = "duplex"
 [[profiles.directions]]
+id = "call_out"
 input = "e2e_a"
 target_language = "en"
 key = "paid"
 output = "out_a"
 close_after_silence_s = 10
 [[profiles.directions]]
+id = "call_in"
 input = "e2e_b"
 target_language = "ru"
 key = "free"
@@ -58,13 +60,14 @@ fn duplex(sb: &mut Sandbox, script: Script) -> (AudioServer, Fake) {
     (audio, fake)
 }
 
-/// A rejected key, denied permission or a configuration error of B while A plays a marked 5 s
-/// answer with over 1 s left: both directions stop, A is silent within 200 ms of the error,
-/// `lt` exits 1 naming B and its key, nothing connects again and the summary is printed.
+/// A rejected key, denied permission or a configuration error of `call_in` while `call_out`
+/// plays a marked 5 s answer with over 1 s left: `call_in` stops with an error naming
+/// `call_in` and its key, no further connection for `call_in`, `call_out`'s burst continues
+/// playing without a gap > 200 ms, and after Ctrl+C `lt` prints the summary and exits 1.
 #[test]
 #[ignore = "end-to-end: run with scripts/e2e"]
-fn fatal_error_of_one_direction_stops_both_at_once() {
-    // (what the fake does to B, the error's kind, what the service said)
+fn fatal_error_of_one_direction_stops_only_that_direction() {
+    // (what the fake does to `call_in`, the error's kind, what the service said)
     let rows = [
         (Behavior::RejectKey, "invalid key", "API key not valid"),
         (
@@ -91,9 +94,10 @@ fn fatal_error_of_one_direction_stops_both_at_once() {
         let mut out_a = audio.record("out_a");
         out_a.wait_linked(5 * SECOND);
         let mut lt = sb.lt(&["run", "duplex"]).spawn();
-        lt.wait_for_line("B waiting for sound", 10 * SECOND);
+        lt.wait_for_line("call_out waiting for sound", 10 * SECOND);
+        lt.wait_for_line("call_in waiting for sound", 10 * SECOND);
 
-        // A speaks; its 5 s answer starts playing.
+        // `call_out` speaks; its 5 s answer starts playing.
         let wav = |name: &str, signal: &Signal| {
             let path = sb.path(&format!("tmp/{name}.wav"));
             signal.write_wav(&path);
@@ -107,11 +111,11 @@ fn fatal_error_of_one_direction_stops_both_at_once() {
         player_a.wait_linked(5 * SECOND);
         player_a.wait(10 * SECOND).expect_code(0);
         let marker_from = crate::wait_marker_audible(&out_a, 10 * SECOND);
-        // Sound for B makes its session fail.
+        // Sound for `call_in` makes its session fail.
         let b = wav("b", &Signal::new().silence(0.3).tone(600.0, 1.0));
         let player_b = audio.play("e2e_b", &b);
         player_b.wait_linked(5 * SECOND);
-        let failed = fake.wait("the failure of B's session", 10 * SECOND, |r| {
+        let failed = fake.wait("the failure of call_in's session", 10 * SECOND, |r| {
             let s = r.sessions.iter().find(|s| s.target == "ru")?;
             s.errors()
                 .first()
@@ -120,19 +124,29 @@ fn fatal_error_of_one_direction_stops_both_at_once() {
         });
         assert!(
             marker_from + 5 * SECOND > failed + SECOND,
-            "less than 1 s of A's answer was left at the error"
+            "less than 1 s of call_out's answer was left at the error"
         );
+
+        // `call_out` keeps playing past `failed` through the rest of its 5 s burst without a gap > 200 ms.
+        let ms = Duration::from_millis;
+        let check_until = failed + ms(1200);
+        out_a.wait_recorded(failed - ms(200), check_until, 5 * SECOND);
+        let recording = out_a.stop();
+        // Check 150 ms windows across the failure boundary so any gap > 200 ms would fail.
+        let mut t = failed - ms(200);
+        while t + ms(150) <= check_until {
+            recording
+                .check_bands(t, t + ms(150), &[MARKER], &[])
+                .unwrap_or_else(|e| {
+                    panic!("{text}: call_out dropped audio around the failure of call_in: {e}")
+                });
+            t += ms(150);
+        }
+
+        // Ctrl+C stops the run; exit code is 1 because `call_in` ended with a fatal error.
+        lt.interrupt();
         let done = lt.wait(10 * SECOND);
         done.expect_code(1);
-        let ms = Duration::from_millis;
-        out_a.wait_recorded(failed, failed + SECOND + ms(200), 5 * SECOND);
-        let recording = out_a.stop();
-        recording
-            .check_bands(failed - ms(300), failed - ms(50), &[MARKER], &[])
-            .unwrap_or_else(|e| panic!("{text}: A was not playing at the error: {e}"));
-        recording
-            .check_silent(failed + ms(200), failed + SECOND)
-            .unwrap_or_else(|e| panic!("{text}: A still plays 200 ms after the error: {e}"));
 
         let error = done
             .stderr
@@ -140,21 +154,21 @@ fn fatal_error_of_one_direction_stops_both_at_once() {
             .find(|l| l.contains("error:"))
             .unwrap_or_else(|| panic!("{text}: no error line:\n{done}"));
         assert!(
-            error.contains("direction B (key `free`)")
+            error.contains("direction call_in (key `free`)")
                 && error.contains(kind)
                 && error.contains(text),
-            "{text}: the error names direction B, its key, the kind `{kind}` and what happened:\n{done}"
+            "{text}: the error names direction call_in, its key, the kind `{kind}` and what happened:\n{done}"
         );
         let usage = crate::usage_lines(&done);
         let who: Vec<_> = usage.iter().map(|u| u.0.as_str()).collect();
         assert_eq!(
             who,
-            ["A (key paid)", "B (key free)"],
+            ["call_out (key paid)", "call_in (key free)"],
             "{text}: summary:\n{done}"
         );
-        // A heard 1 s and answered for 5 s.
+        // `call_out` heard 1 s and answered for 5 s.
         assert!(usage[0].1 > 0.5 && usage[0].2 > 1.0, "{text}: {usage:?}");
-        // One session per direction, nothing connected again.
+        // One session per direction, nothing connected again for `call_in`.
         assert_eq!(fake.records().connections.len(), 2, "{text}");
         assert_eq!(fake.sessions().len(), 2, "{text}");
         drop(player_b);

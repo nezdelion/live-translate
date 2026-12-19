@@ -66,31 +66,34 @@ lt keys set-env work GEMINI_API_KEY
 
 ### Profiles
 
-A profile is one direction (for example a video in a foreign language) or two (a call: your
-microphone to the other language into the virtual microphone, and the call's sound to your
-language into your headphones). Create and change profiles with `lt config edit`, which opens
-the config in `$EDITOR` and applies it when you close the editor:
+A profile holds any number of directions (for example a video in a foreign language, a
+two-way call, or both at once). Each direction has a unique `id` within the profile and can
+be switched on or off with `enabled` (default true). Create and change profiles with
+`lt config edit`, which opens the config in `$EDITOR` and applies it when you close the editor:
 
 ```toml
 [[profiles]]
 name = "video"
 [[profiles.directions]]
+id = "tv"
 input = "video_in"
 target_language = "ru"
 key = "work"
 ```
 
-Optional direction keys: `output` (endpoint to play into, default the system output),
-`voice`, `playback_speed` (0.5-3, default 1), `echo_target_language` (also speak speech that
-is already in the target language, default false), `silence_threshold_db` (quieter input
-counts as silence and, apart from a moment around speech, is not sent; -90 to 0, default -50)
-and `close_after_silence_s` (close the session after this much silence, it reopens on sound;
-10-110, default 90).
+Optional direction keys: `enabled` (default true), `output` (endpoint to play into, default
+the system output), `voice`, `playback_speed` (0.5-3, default 1), `echo_target_language`
+(also speak speech that is already in the target language, default false),
+`silence_threshold_db` (quieter input counts as silence and, apart from a moment around
+speech, is not sent; -90 to 0, default -50) and `close_after_silence_s` (close the session
+after this much silence, it reopens on sound; 10-110, default 90).
 
 ```sh
 lt config edit
 lt profiles list
 lt profiles show video
+lt profiles disable video tv
+lt profiles enable video tv
 ```
 
 ### Running
@@ -102,9 +105,10 @@ lt run --from video_in --to ru --key trial
 ```
 
 `lt run` without a name runs the last profile; `--from/--to/--key` runs one direction without
-saving a profile. Transcripts print as `[12:03:41] A heard: ...` and `A said: ...`. Ctrl+C
-stops and prints the time sent and received with an estimated cost. Exit codes: 0 done,
-1 error, 2 invalid usage or no default profile, 3 a profile runs in another process.
+saving a profile (id `adhoc`). Transcripts print as `[12:03:41] tv heard: ...` and
+`tv said: ...`. Ctrl+C stops and prints the time sent and received with an estimated cost.
+Exit codes: 0 done, 1 error, 2 invalid usage or no default profile, 3 a profile runs in
+another process.
 
 The translation lags the speaker by a few seconds. For videos, delay the picture in the player
 instead of the sound, for example with mpv:

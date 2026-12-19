@@ -50,6 +50,7 @@ original_volume = 0.0
 [[profiles]]
 name = "video"
 [[profiles.directions]]
+id = "tv"
 input = "lt_listen"
 target_language = "ru"
 key = "paid"
@@ -58,11 +59,13 @@ output = "H"
 [[profiles]]
 name = "call"
 [[profiles.directions]]
+id = "call_in"
 input = "lt_listen"
 target_language = "ru"
 key = "paid"
 output = "H"
 [[profiles.directions]]
+id = "call_out"
 input = "mic_hw"
 target_language = "en"
 key = "free"
@@ -111,7 +114,7 @@ async fn speech_captured_during_blocked_send_counts_toward_fallback() {
 #[tokio::test(start_paused = true)]
 async fn unrelated_target_change_does_not_clear_output_unavailable() {
     let cfg = format!(
-        "{PT_CONFIG}\n[[profiles]]\nname = \"def\"\n[[profiles.directions]]\ninput = \"H\"\ntarget_language = \"ru\"\nkey = \"paid\"\n"
+        "{PT_CONFIG}\n[[profiles]]\nname = \"def\"\n[[profiles.directions]]\nid = \"d\"\ninput = \"H\"\ntarget_language = \"ru\"\nkey = \"paid\"\n"
     );
     let h = Harness::new(Some(&cfg));
     setup_endpoints(&h);
@@ -178,7 +181,7 @@ async fn passthrough_targets_with_whitespace_are_invalid() {
 #[tokio::test(start_paused = true)]
 async fn newer_volume_notification_applies_earlier_route_change() {
     let cfg = format!(
-        "{}\n[[profiles]]\nname = \"def\"\n[[profiles.directions]]\ninput = \"H\"\ntarget_language = \"ru\"\nkey = \"paid\"\n",
+        "{}\n[[profiles]]\nname = \"def\"\n[[profiles.directions]]\nid = \"d\"\ninput = \"H\"\ntarget_language = \"ru\"\nkey = \"paid\"\n",
         PT_CONFIG.replace("passthrough = \"H\"", "passthrough = \"K\"")
     );
     let h = Harness::new(Some(&cfg));
@@ -200,6 +203,7 @@ async fn newer_volume_notification_applies_earlier_route_change() {
             after: Box::new(second),
             renamed: None,
             recreated: Vec::new(),
+            keys_changed: Vec::new(),
         })
         .unwrap();
     h.engine
@@ -208,6 +212,7 @@ async fn newer_volume_notification_applies_earlier_route_change() {
             after: Box::new(first),
             renamed: None,
             recreated: Vec::new(),
+            keys_changed: Vec::new(),
         })
         .unwrap();
     h.engine.status().await;
@@ -435,8 +440,8 @@ async fn aggregation_output_unavailable_transcript_only_and_default_loop() {
     // Two directions outputting to `lt_speak`: stays 0.0 while at least one translates.
     let shared_cfg = format!(
         "{PT_CONFIG}\n[[profiles]]\nname = \"shared\"\n\
-        [[profiles.directions]]\ninput = \"lt_listen\"\ntarget_language = \"ru\"\nkey = \"paid\"\noutput = \"lt_speak\"\n\
-        [[profiles.directions]]\ninput = \"mic_hw\"\ntarget_language = \"en\"\nkey = \"free\"\noutput = \"lt_speak\"\n"
+        [[profiles.directions]]\nid = \"d1\"\ninput = \"lt_listen\"\ntarget_language = \"ru\"\nkey = \"paid\"\noutput = \"lt_speak\"\n\
+        [[profiles.directions]]\nid = \"d2\"\ninput = \"mic_hw\"\ntarget_language = \"en\"\nkey = \"free\"\noutput = \"lt_speak\"\n"
     );
     let h = Harness::new(Some(&shared_cfg));
     setup_endpoints(&h);
@@ -482,7 +487,7 @@ async fn aggregation_output_unavailable_transcript_only_and_default_loop() {
     );
     let subs_cfg = format!(
         "{PT_CONFIG}\n[providers.sub]\nkind = \"subs\"\n[keys.sub]\nprovider = \"sub\"\ntier = \"paid\"\nenv_var = \"PAID\"\n\
-        [[profiles]]\nname = \"sub\"\n[[profiles.directions]]\ninput = \"lt_listen\"\ntarget_language = \"ru\"\nkey = \"sub\"\n"
+        [[profiles]]\nname = \"sub\"\n[[profiles.directions]]\nid = \"s\"\ninput = \"lt_listen\"\ntarget_language = \"ru\"\nkey = \"sub\"\n"
     );
     let hs = Harness::with_kinds(Some(&subs_cfg), &[subs]);
     setup_endpoints(&hs);
@@ -495,7 +500,7 @@ async fn aggregation_output_unavailable_transcript_only_and_default_loop() {
 
     // Default output K -> lt_listen (passes to H) -> K with input H.
     let def_cfg = format!(
-        "{PT_CONFIG}\n[[profiles]]\nname = \"def\"\n[[profiles.directions]]\ninput = \"H\"\ntarget_language = \"ru\"\nkey = \"paid\"\n"
+        "{PT_CONFIG}\n[[profiles]]\nname = \"def\"\n[[profiles.directions]]\nid = \"d\"\ninput = \"H\"\ntarget_language = \"ru\"\nkey = \"paid\"\n"
     );
     let hd = Harness::new(Some(&def_cfg));
     setup_endpoints(&hd);
@@ -766,7 +771,7 @@ async fn live_passthrough_changes_keep_run_guard_loops_and_order_sliders() {
     h.engine.stop().await;
     settle().await;
     let loop_cfg = format!(
-        "{}\n[[profiles]]\nname = \"loop_test\"\n[[profiles.directions]]\ninput = \"H\"\ntarget_language = \"ru\"\nkey = \"paid\"\noutput = \"lt_listen\"\n",
+        "{}\n[[profiles]]\nname = \"loop_test\"\n[[profiles.directions]]\nid = \"d\"\ninput = \"H\"\ntarget_language = \"ru\"\nkey = \"paid\"\noutput = \"lt_listen\"\n",
         PT_CONFIG.replace("passthrough = \"H\"", "passthrough = \"K\"")
     );
     let hl = Harness::new(Some(&loop_cfg));
@@ -1017,7 +1022,7 @@ async fn foreign_process_run_status_refusal_and_retry_guard() {
 #[tokio::test(start_paused = true)]
 async fn live_target_change_updates_routing_guard_and_concurrent_sliders_end_at_last_saved() {
     let cfg = format!(
-        "{}\n[[profiles]]\nname = \"def\"\n[[profiles.directions]]\ninput = \"H\"\ntarget_language = \"ru\"\nkey = \"paid\"\n",
+        "{}\n[[profiles]]\nname = \"def\"\n[[profiles.directions]]\nid = \"d\"\ninput = \"H\"\ntarget_language = \"ru\"\nkey = \"paid\"\n",
         PT_CONFIG.replace("passthrough = \"H\"", "passthrough = \"K\"")
     );
     let h = Harness::new(Some(&cfg));

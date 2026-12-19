@@ -28,6 +28,7 @@ const PROFILE: &str = r#"
 [[profiles]]
 name = "smoke"
 [[profiles.directions]]
+id = "smoke"
 input = "e2e_in"
 target_language = "ru"
 key = "paid"

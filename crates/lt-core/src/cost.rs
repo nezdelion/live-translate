@@ -10,11 +10,18 @@ use crate::config::{Provider, Tier};
 pub struct Cost {
     pub estimate_usd: f64,
     pub tier: Tier,
+    /// True if any audio in this direction was sent or received on a free-tier key.
+    #[serde(default)]
+    pub free_tier_used: bool,
 }
 
 impl Cost {
     pub fn note(&self) -> Option<&'static str> {
-        self.tier.note()
+        if self.tier == Tier::Free || self.free_tier_used {
+            Some(crate::config::FREE_TIER_NOTE)
+        } else {
+            None
+        }
     }
 }
 
@@ -27,7 +34,12 @@ pub fn estimate(usage: Usage, provider: &Provider, tier: Tier) -> Cost {
         }
         Tier::Free => 0.0,
     };
-    Cost { estimate_usd, tier }
+    let free_tier_used = tier == Tier::Free && (usage.sent > 0.0 || usage.received > 0.0);
+    Cost {
+        estimate_usd,
+        tier,
+        free_tier_used,
+    }
 }
 
 #[cfg(test)]

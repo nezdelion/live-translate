@@ -526,8 +526,8 @@ async fn r09_buffered_chunk_expires_while_the_previous_write_waits() {
     let warned = drain(&mut events).iter().any(|e| {
         matches!(
             &e.kind,
-            EventKind::Warning { direction: Some('A'), message }
-                if message.contains("dropped") && message.contains("0.1 s")
+            EventKind::Warning { direction: Some(id), message }
+                if id == "tv" && message.contains("dropped") && message.contains("0.1 s")
         )
     });
 
