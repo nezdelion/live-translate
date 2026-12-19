@@ -16,8 +16,8 @@ use async_trait::async_trait;
 use lt_core::api::PassthroughLink;
 use lt_core::config::{Device, DeviceKind, mic_play_sink};
 use lt_core::ports::{
-    DeviceBackend, Endpoint, EndpointKind, PassthroughControl, PassthroughStreamInfo,
-    PlatformError, WriteOutcome,
+    DeviceBackend, Endpoint, EndpointKind, ObservedDevices, PassthroughControl,
+    PassthroughStreamInfo, PlatformError, WriteOutcome,
 };
 use serde::Deserialize;
 
@@ -25,6 +25,8 @@ use super::host::atomic_write;
 
 /// Node property that marks endpoints and streams created by this app with their managed device id.
 const MANAGED: &str = "live-translate.managed";
+/// Node property that marks engine capture and playback streams (in any process).
+const STREAM: &str = "live-translate.stream";
 /// Stream property identifying passthrough loopbacks.
 const ROLE: &str = "live-translate.role";
 const PASSTHROUGH_ROLE: &str = "passthrough";
@@ -164,18 +166,7 @@ impl PactlDevices {
             {
                 serial_to_node.insert(serial, id);
             } else if obj.kind == "PipeWire:Interface:Link" {
-                let out_id = info.output_node_id.or_else(|| {
-                    info.props
-                        .get("link.output.node")
-                        .and_then(json_scalar)
-                        .and_then(|s| s.parse().ok())
-                });
-                let in_id = info.input_node_id.or_else(|| {
-                    info.props
-                        .get("link.input.node")
-                        .and_then(json_scalar)
-                        .and_then(|s| s.parse().ok())
-                });
+                let (out_id, in_id) = link_nodes(info);
                 if let Some(id) = out_id {
                     linked_outputs.insert(id);
                 }
@@ -508,6 +499,116 @@ struct ObservedPassthrough {
     module_index: Option<u64>,
 }
 
+fn link_nodes(info: &PwInfo) -> (Option<u32>, Option<u32>) {
+    let out_id = info.output_node_id.or_else(|| {
+        info.props
+            .get("link.output.node")
+            .and_then(json_scalar)
+            .and_then(|s| s.parse().ok())
+    });
+    let in_id = info.input_node_id.or_else(|| {
+        info.props
+            .get("link.input.node")
+            .and_then(json_scalar)
+            .and_then(|s| s.parse().ok())
+    });
+    (out_id, in_id)
+}
+
+fn non_empty_str<'a>(props: &'a HashMap<String, serde_json::Value>, key: &str) -> Option<&'a str> {
+    props
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+/// Non-managed stream clients linked into managed sinks or reading from managed sources.
+fn clients_from(objects: &[PwObject]) -> HashMap<String, Vec<String>> {
+    let mut managed_sinks: HashMap<u32, String> = HashMap::new();
+    let mut managed_sources: HashMap<u32, String> = HashMap::new();
+    let mut output_streams: HashMap<u32, String> = HashMap::new();
+    let mut input_streams: HashMap<u32, String> = HashMap::new();
+
+    for obj in objects {
+        if obj.kind != "PipeWire:Interface:Node" {
+            continue;
+        }
+        let (Some(id), Some(info)) = (obj.id, &obj.info) else {
+            continue;
+        };
+        let props = &info.props;
+        let Some(class) = props.get("media.class").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        match class {
+            "Audio/Sink" => {
+                if let Some(managed) = props.get(MANAGED).and_then(json_scalar)
+                    && non_empty_str(props, "node.name") == Some(managed.as_str())
+                {
+                    managed_sinks.insert(id, managed);
+                }
+            }
+            "Audio/Source" | "Audio/Source/Virtual" => {
+                if let Some(managed) = props.get(MANAGED).and_then(json_scalar) {
+                    managed_sources.insert(id, managed);
+                }
+            }
+            "Stream/Output/Audio" | "Stream/Input/Audio" => {
+                if props.get(STREAM).and_then(json_scalar).as_deref() == Some("true")
+                    || props.get(MANAGED).and_then(json_scalar).is_some()
+                {
+                    continue;
+                }
+                let Some(name) = non_empty_str(props, "application.name")
+                    .or_else(|| non_empty_str(props, "application.process.binary"))
+                    .or_else(|| non_empty_str(props, "node.name"))
+                else {
+                    continue;
+                };
+                if class == "Stream/Output/Audio" {
+                    output_streams.insert(id, name.to_owned());
+                } else {
+                    input_streams.insert(id, name.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut clients: HashMap<String, Vec<String>> = HashMap::new();
+    for obj in objects {
+        if obj.kind != "PipeWire:Interface:Link" {
+            continue;
+        }
+        let Some(info) = &obj.info else { continue };
+        let (Some(out_id), Some(in_id)) = link_nodes(info) else {
+            continue;
+        };
+        if let (Some(device_id), Some(client)) =
+            (managed_sinks.get(&in_id), output_streams.get(&out_id))
+        {
+            clients
+                .entry(device_id.clone())
+                .or_default()
+                .push(client.clone());
+        }
+        if let (Some(device_id), Some(client)) =
+            (managed_sources.get(&out_id), input_streams.get(&in_id))
+        {
+            clients
+                .entry(device_id.clone())
+                .or_default()
+                .push(client.clone());
+        }
+    }
+
+    for names in clients.values_mut() {
+        names.sort();
+        names.dedup();
+    }
+    clients
+}
+
 fn default_sink_from(objects: &[PwObject]) -> Option<String> {
     let default_meta = objects.iter().find(|o| {
         o.kind == "PipeWire:Interface:Metadata"
@@ -682,7 +783,7 @@ impl DeviceBackend for PactlDevices {
             .collect())
     }
 
-    async fn observe(&self) -> Result<(Vec<Endpoint>, Vec<PassthroughStreamInfo>), PlatformError> {
+    async fn observe(&self) -> Result<ObservedDevices, PlatformError> {
         let objects = self.pw_dump().await?;
         let endpoints = nodes_from(&objects)
             .into_iter()
@@ -694,7 +795,14 @@ impl DeviceBackend for PactlDevices {
             .into_iter()
             .map(|o| o.info)
             .collect();
-        Ok((endpoints, passthroughs))
+        let clients = clients_from(&objects);
+        let default_sink = default_sink_from(&objects);
+        Ok(ObservedDevices {
+            endpoints,
+            passthroughs,
+            clients,
+            default_sink,
+        })
     }
 
     async fn default_sink(&self) -> Result<Option<String>, PlatformError> {
@@ -939,6 +1047,164 @@ mod tests {
                           "type": "Spa:String:JSON", "value": {"name": "S"}}]}]"#;
         let objects: Vec<PwObject> = serde_json::from_str(dump).unwrap();
         assert_eq!(default_sink_from(&objects), None);
+    }
+
+    #[test]
+    fn clients_messenger_on_both_devices() {
+        let dump = r#"[
+            {"id": 10, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Audio/Sink", "node.name": "lt_listen",
+                "live-translate.managed": "lt_listen"
+            }}},
+            {"id": 11, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Audio/Source/Virtual", "node.name": "lt_speak",
+                "live-translate.managed": "lt_speak"
+            }}},
+            {"id": 20, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Stream/Output/Audio", "node.name": "zoom-out",
+                "application.name": "ZOOM VoiceEngine"
+            }}},
+            {"id": 21, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Stream/Input/Audio", "node.name": "zoom-in",
+                "application.name": "ZOOM VoiceEngine"
+            }}},
+            {"id": 100, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 20, "input-node-id": 10}},
+            {"id": 101, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 20, "input-node-id": 10}},
+            {"id": 102, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 11, "input-node-id": 21}}
+        ]"#;
+        let objects: Vec<PwObject> = serde_json::from_str(dump).unwrap();
+        let clients = clients_from(&objects);
+        assert_eq!(
+            clients.get("lt_listen").map(Vec::as_slice),
+            Some(["ZOOM VoiceEngine".to_owned()].as_slice())
+        );
+        assert_eq!(
+            clients.get("lt_speak").map(Vec::as_slice),
+            Some(["ZOOM VoiceEngine".to_owned()].as_slice())
+        );
+    }
+
+    #[test]
+    fn clients_two_players_on_one_speaker_sorted_and_deduped() {
+        let dump = r#"[
+            {"id": 10, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Audio/Sink", "node.name": "lt_listen",
+                "live-translate.managed": "lt_listen"
+            }}},
+            {"id": 20, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Stream/Output/Audio", "node.name": "zoom-out",
+                "application.name": "Zoom"
+            }}},
+            {"id": 21, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Stream/Output/Audio", "node.name": "ff-out",
+                "application.name": "Firefox"
+            }}},
+            {"id": 22, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Stream/Output/Audio", "node.name": "ff-out-2",
+                "application.name": "Firefox"
+            }}},
+            {"id": 100, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 20, "input-node-id": 10}},
+            {"id": 101, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 21, "input-node-id": 10}},
+            {"id": 102, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 22, "input-node-id": 10}}
+        ]"#;
+        let objects: Vec<PwObject> = serde_json::from_str(dump).unwrap();
+        let clients = clients_from(&objects);
+        assert_eq!(
+            clients.get("lt_listen").map(Vec::as_slice),
+            Some(["Firefox".to_owned(), "Zoom".to_owned()].as_slice())
+        );
+    }
+
+    #[test]
+    fn clients_skip_own_streams_and_passthrough_loopbacks() {
+        let dump = r#"[
+            {"id": 10, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Audio/Sink", "node.name": "lt_listen",
+                "live-translate.managed": "lt_listen"
+            }}},
+            {"id": 11, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Audio/Sink", "node.name": "lt_speak_play",
+                "live-translate.managed": "lt_speak"
+            }}},
+            {"id": 12, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Audio/Source", "node.name": "lt_speak",
+                "live-translate.managed": "lt_speak"
+            }}},
+            {"id": 20, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Stream/Input/Audio", "node.name": "live-translate-capture",
+                "application.name": "lt", "live-translate.stream": true
+            }}},
+            {"id": 21, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Stream/Output/Audio", "node.name": "live-translate-playback",
+                "application.name": "lt", "live-translate.stream": "true"
+            }}},
+            {"id": 22, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Stream/Input/Audio", "node.name": "loopback-in",
+                "application.name": "PipeWire", "live-translate.managed": "lt_listen",
+                "live-translate.role": "passthrough"
+            }}},
+            {"id": 23, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Stream/Output/Audio", "node.name": "loopback-out",
+                "application.name": "PipeWire", "live-translate.managed": "lt_speak",
+                "live-translate.role": "passthrough"
+            }}},
+            {"id": 100, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 10, "input-node-id": 20}},
+            {"id": 101, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 21, "input-node-id": 11}},
+            {"id": 102, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 12, "input-node-id": 20}},
+            {"id": 103, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 10, "input-node-id": 22}},
+            {"id": 104, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 23, "input-node-id": 11}}
+        ]"#;
+        let objects: Vec<PwObject> = serde_json::from_str(dump).unwrap();
+        assert!(clients_from(&objects).is_empty());
+    }
+
+    #[test]
+    fn clients_skip_players_into_the_play_sink_of_a_microphone() {
+        let dump = r#"[
+            {"id": 11, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Audio/Sink", "node.name": "lt_speak_play",
+                "live-translate.managed": "lt_speak"
+            }}},
+            {"id": 12, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Audio/Source/Virtual", "node.name": "lt_speak",
+                "live-translate.managed": "lt_speak"
+            }}},
+            {"id": 20, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Stream/Output/Audio", "node.name": "player",
+                "application.name": "pw-play"
+            }}},
+            {"id": 100, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 20, "input-node-id": 11}}
+        ]"#;
+        let objects: Vec<PwObject> = serde_json::from_str(dump).unwrap();
+        assert!(clients_from(&objects).is_empty());
+    }
+
+    #[test]
+    fn clients_nameless_stream_falls_back_to_binary_then_node_name() {
+        let dump = r#"[
+            {"id": 10, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Audio/Sink", "node.name": "lt_listen",
+                "live-translate.managed": "lt_listen"
+            }}},
+            {"id": 20, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Stream/Output/Audio", "node.name": "raw-node",
+                "application.process.binary": "pw-play"
+            }}},
+            {"id": 21, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Stream/Output/Audio", "node.name": "bare-stream",
+                "application.name": ""
+            }}},
+            {"id": 100, "type": "PipeWire:Interface:Link", "info": {"props": {
+                "link.output.node": "20", "link.input.node": "10"
+            }}},
+            {"id": 101, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 21, "input-node-id": 10}}
+        ]"#;
+        let objects: Vec<PwObject> = serde_json::from_str(dump).unwrap();
+        let clients = clients_from(&objects);
+        assert_eq!(
+            clients.get("lt_listen").map(Vec::as_slice),
+            Some(["bare-stream".to_owned(), "pw-play".to_owned()].as_slice())
+        );
     }
 
     fn device(id: &str, kind: DeviceKind, description: &str, persist: bool) -> Device {

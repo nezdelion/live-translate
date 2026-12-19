@@ -1031,3 +1031,57 @@ async fn teardown_waits_for_capture_drop_before_releasing_lease() {
         .unwrap();
     assert!(capture_closed, "capture must be closed at lease release");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn device_list_carries_clients_and_default_sink() {
+    let h = harness();
+    h.devices
+        .foreign("alsa_output.usb-headset", EndpointKind::Sink);
+    lock(&h.devices.live).push(Endpoint {
+        name: "video_in".into(),
+        description: "Video".into(),
+        kind: EndpointKind::Sink,
+        managed: Some("video_in".into()),
+    });
+    lock(&h.devices.clients).insert("video_in".into(), vec!["Firefox".into(), "Zoom".into()]);
+    // Clients for a missing device (`call_in`) are cleared.
+    lock(&h.devices.clients).insert("call_in".into(), vec!["Ghost".into()]);
+    *lock(&h.devices.default_sink) = Some("alsa_output.usb-headset".into());
+
+    let list = h.engine.devices().await.unwrap();
+    assert_eq!(
+        list.default_sink.as_deref(),
+        Some("alsa_output.usb-headset")
+    );
+    let video = list
+        .devices
+        .iter()
+        .find(|d| d.device.id == "video_in")
+        .unwrap();
+    assert_eq!(video.clients, ["Firefox", "Zoom"]);
+    let call_in = list
+        .devices
+        .iter()
+        .find(|d| d.device.id == "call_in")
+        .unwrap();
+    assert_eq!(call_in.clients, Vec::<String>::new());
+
+    // Unknown default sink -> None.
+    *lock(&h.devices.default_sink) = None;
+    let list = h.engine.devices().await.unwrap();
+    assert_eq!(list.default_sink, None);
+
+    // Error reading default sink -> None without failing the list.
+    *lock(&h.devices.default_sink) = Some("alsa_output.usb-headset".into());
+    h.devices.fail_default_sink.store(true, Ordering::SeqCst);
+    let list = h.engine.devices().await.unwrap();
+    assert_eq!(list.default_sink, None);
+    assert_eq!(
+        list.devices
+            .iter()
+            .find(|d| d.device.id == "video_in")
+            .unwrap()
+            .clients,
+        ["Firefox", "Zoom"]
+    );
+}

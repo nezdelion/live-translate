@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use lt_core::config::Device;
 use lt_core::ports::{
     AudioBackend, BlockSource, CaptureStream, DeviceBackend, Endpoint, Guard, HostError,
-    HostServices, PassthroughControl, PassthroughStreamInfo, PlatformError, PlaybackEvents,
+    HostServices, ObservedDevices, PassthroughControl, PlatformError, PlaybackEvents,
     PlaybackStream, PlaybackTarget, RunInfo, RunLease, WriteOutcome,
 };
 
@@ -40,7 +40,7 @@ impl DeviceBackend for StubDevices {
         Err(PlatformError::Unsupported)
     }
 
-    async fn observe(&self) -> Result<(Vec<Endpoint>, Vec<PassthroughStreamInfo>), PlatformError> {
+    async fn observe(&self) -> Result<ObservedDevices, PlatformError> {
         Err(PlatformError::Unsupported)
     }
 

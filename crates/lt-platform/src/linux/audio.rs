@@ -791,6 +791,7 @@ fn connect(
         *pw::keys::MEDIA_ROLE => "Communication",
         *pw::keys::NODE_NAME => if capture { "live-translate-capture" } else { "live-translate-playback" },
         *pw::keys::TARGET_OBJECT => name,
+        "live-translate.stream" => "true",
         "node.dont-reconnect" => "true",
         "node.dont-move" => "true",
     };

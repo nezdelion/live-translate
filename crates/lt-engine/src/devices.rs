@@ -6,7 +6,7 @@ use lt_core::api::{
 };
 use lt_core::config::{Config, Device, DeviceKind, Direction, Profile};
 use lt_core::ports::{
-    Endpoint, EndpointKind, PassthroughStreamInfo, PlatformError, RunInfo, WriteOutcome,
+    Endpoint, EndpointKind, ObservedDevices, PlatformError, RunInfo, WriteOutcome,
 };
 use lt_core::validate::{check_profile_feedback, different_mic_warnings};
 
@@ -34,10 +34,15 @@ fn presence(device: &Device, live: &[Endpoint]) -> Presence {
 fn describe(
     ctx: &Ctx,
     config: &Config,
-    endpoints: Vec<Endpoint>,
-    passthroughs: &[PassthroughStreamInfo],
+    observed: ObservedDevices,
     other_run: Option<&RunInfo>,
 ) -> DeviceList {
+    let ObservedDevices {
+        endpoints,
+        passthroughs,
+        clients,
+        default_sink,
+    } = observed;
     let snap = ctx.applier.snapshot();
     let devices = config
         .devices
@@ -70,10 +75,17 @@ fn describe(
                     owner,
                 }
             });
+            let device_presence = presence(d, &endpoints);
+            let device_clients = if device_presence == Presence::Missing {
+                Vec::new()
+            } else {
+                clients.get(&d.id).cloned().unwrap_or_default()
+            };
             DeviceStatus {
                 device: d.clone(),
-                presence: presence(d, &endpoints),
+                presence: device_presence,
                 passthrough,
+                clients: device_clients,
             }
         })
         .collect();
@@ -89,6 +101,7 @@ fn describe(
         endpoints,
         devices,
         orphans,
+        default_sink,
     }
 }
 
@@ -103,19 +116,13 @@ fn foreign_run(ctx: &Ctx) -> Option<RunInfo> {
 
 pub(crate) fn list(ctx: &Ctx) -> Result<DeviceList, ApiError> {
     let config = ctx.store.config()?;
-    let (endpoints, passthroughs) = wait(ctx.devices.observe()).map_err(|e| platform(&e))?;
+    let observed = wait(ctx.devices.observe()).map_err(|e| platform(&e))?;
     let other = if config.devices.iter().any(|d| d.passthrough.is_some()) {
         foreign_run(ctx)
     } else {
         None
     };
-    Ok(describe(
-        ctx,
-        &config,
-        endpoints,
-        &passthroughs,
-        other.as_ref(),
-    ))
+    Ok(describe(ctx, &config, observed, other.as_ref()))
 }
 
 /// Regenerates the persistence file from the config and reports orphans.
@@ -123,14 +130,8 @@ pub(crate) fn reconcile(ctx: &Ctx) -> Result<DeviceList, ApiError> {
     let tx = ctx.store.begin()?;
     let config = tx.config()?;
     wait(ctx.devices.write_persistence(&config.devices)).map_err(|e| platform(&e))?;
-    let (endpoints, passthroughs) = wait(ctx.devices.observe()).map_err(|e| platform(&e))?;
-    Ok(describe(
-        ctx,
-        &config,
-        endpoints,
-        &passthroughs,
-        tx.other_run(),
-    ))
+    let observed = wait(ctx.devices.observe()).map_err(|e| platform(&e))?;
+    Ok(describe(ctx, &config, observed, tx.other_run()))
 }
 
 /// Puts the config file back to its exact pre-operation bytes or absence.
@@ -259,7 +260,11 @@ pub(crate) fn remove(ctx: &Ctx, id: &str) -> Result<(), ApiError> {
         }
         check_active_run(&tx, id, &names)?;
     }
-    let (live, passthroughs) = wait(ctx.devices.observe()).map_err(|e| platform(&e))?;
+    let ObservedDevices {
+        endpoints: live,
+        passthroughs,
+        ..
+    } = wait(ctx.devices.observe()).map_err(|e| platform(&e))?;
     let live_managed: Vec<String> = live
         .iter()
         .filter(|e| e.managed.as_deref() == Some(id))

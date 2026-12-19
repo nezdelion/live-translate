@@ -39,9 +39,14 @@ pub fn devices(list: &DeviceList) -> String {
             Presence::Partial => "partially removed",
         };
         let persist = if d.persist { ", persistent" } else { "" };
+        let clients = if status.clients.is_empty() {
+            "-".to_owned()
+        } else {
+            status.clients.join(", ")
+        };
         let _ = writeln!(
             text,
-            "{}  {kind}  \"{}\"  {presence}{persist}",
+            "{}  {kind}  \"{}\"  {presence}{persist}  clients: {clients}",
             d.id, d.description
         );
         if let Some(pt) = &status.passthrough {
@@ -71,7 +76,18 @@ pub fn devices(list: &DeviceList) -> String {
             .managed
             .as_deref()
             .map_or_else(String::new, |id| format!("  (managed: {id})"));
-        let _ = writeln!(text, "  {}  {kind}  \"{}\"{managed}", e.name, e.description);
+        let default = if e.kind == EndpointKind::Sink
+            && list.default_sink.as_deref() == Some(e.name.as_str())
+        {
+            "  (default)"
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            text,
+            "  {}  {kind}  \"{}\"{managed}{default}",
+            e.name, e.description
+        );
     }
     if !list.orphans.is_empty() {
         text.push('\n');

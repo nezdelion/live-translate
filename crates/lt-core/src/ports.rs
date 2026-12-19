@@ -1,5 +1,6 @@
 //! Platform and adapter ports the engine is written against.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
@@ -162,13 +163,24 @@ pub enum EndpointKind {
     Source,
 }
 
+/// Single audio-server snapshot: endpoints, managed passthroughs, clients, and default sink.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ObservedDevices {
+    pub endpoints: Vec<Endpoint>,
+    pub passthroughs: Vec<PassthroughStreamInfo>,
+    /// Managed device id -> sorted, deduplicated client application names.
+    pub clients: HashMap<String, Vec<String>>,
+    /// System default audio output endpoint, if known.
+    pub default_sink: Option<String>,
+}
+
 /// Lists endpoints and manages virtual devices on the host audio server.
 #[async_trait]
 pub trait DeviceBackend: Send + Sync {
     /// All sinks and sources, without sink monitors.
     async fn list(&self) -> Result<Vec<Endpoint>, PlatformError>;
-    /// Lists endpoints and any managed passthrough loopbacks from a single audio-server snapshot.
-    async fn observe(&self) -> Result<(Vec<Endpoint>, Vec<PassthroughStreamInfo>), PlatformError>;
+    /// Lists endpoints, managed passthrough loopbacks and device clients from a single snapshot.
+    async fn observe(&self) -> Result<ObservedDevices, PlatformError>;
     /// Current default audio sink name on the server, if known.
     async fn default_sink(&self) -> Result<Option<String>, PlatformError>;
     /// Creates the endpoints of `device`: a sink `<id>`, or for a microphone the playback
