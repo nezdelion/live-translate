@@ -15,9 +15,10 @@ use lt_core::audio::{CHUNK_SAMPLES, Chunk};
 use lt_core::config::{Device, DeviceKind, Provider};
 use lt_core::ports::{
     AudioBackend, BlockSource, CaptureEvent, CaptureStream, DeviceBackend, Endpoint, EndpointKind,
-    Guard, HostError, HostServices, Origin, OutputEvent, OutputEvents, PassthroughControl,
-    PassthroughStreamInfo, PlatformError, PlaybackEvents, PlaybackStream, PlaybackTarget, Resolved,
-    RunInfo, RunLease, SecretError, SecretStore, SpeechOutput, SpeechOutputFactory, WriteOutcome,
+    Guard, HostError, HostServices, ObservedDevices, Origin, OutputEvent, OutputEvents,
+    PassthroughControl, PassthroughStreamInfo, PlatformError, PlaybackEvents, PlaybackStream,
+    PlaybackTarget, Resolved, RunInfo, RunLease, SecretError, SecretStore, SpeechOutput,
+    SpeechOutputFactory, WriteOutcome,
 };
 use lt_core::provider::{
     Capabilities, Connected, Endpoints, ProviderError, ProviderErrorKind, ProviderKind,
@@ -603,6 +604,9 @@ pub struct FakeLoopback {
 pub struct FakeDevices {
     pub live: Mutex<Vec<Endpoint>>,
     pub loopbacks: Mutex<HashMap<String, Vec<FakeLoopback>>>,
+    pub clients: Mutex<HashMap<String, Vec<String>>>,
+    pub default_sink: Mutex<Option<String>>,
+    pub fail_default_sink: AtomicBool,
     pub persisted: Mutex<Option<Vec<String>>>,
     /// Optional on-disk persistence destination, using the real file writer.
     pub persistence_dir: Mutex<Option<PathBuf>>,
@@ -672,11 +676,10 @@ impl DeviceBackend for FakeDevices {
         Ok(lock(&self.live).clone())
     }
 
-    async fn observe(&self) -> Result<(Vec<Endpoint>, Vec<PassthroughStreamInfo>), PlatformError> {
+    async fn observe(&self) -> Result<ObservedDevices, PlatformError> {
         let endpoints = lock(&self.live).clone();
-        let loopbacks = lock(&self.loopbacks);
         let mut passthroughs = Vec::new();
-        for (device_id, list) in loopbacks.iter() {
+        for (device_id, list) in lock(&self.loopbacks).iter() {
             for lb in list {
                 passthroughs.push(PassthroughStreamInfo {
                     device_id: device_id.clone(),
@@ -686,11 +689,23 @@ impl DeviceBackend for FakeDevices {
                 });
             }
         }
-        Ok((endpoints, passthroughs))
+        let clients = lock(&self.clients).clone();
+        let default_sink = self.default_sink().await.ok().flatten();
+        Ok(ObservedDevices {
+            endpoints,
+            passthroughs,
+            clients,
+            default_sink,
+        })
     }
 
     async fn default_sink(&self) -> Result<Option<String>, PlatformError> {
-        Ok(None)
+        if self.fail_default_sink.load(Ordering::SeqCst) {
+            return Err(PlatformError::Failed(
+                "injected default_sink failure".into(),
+            ));
+        }
+        Ok(lock(&self.default_sink).clone())
     }
 
     async fn create(&self, device: &Device) -> Result<(), PlatformError> {

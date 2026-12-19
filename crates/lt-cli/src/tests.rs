@@ -272,7 +272,28 @@ async fn device_commands() {
     let listed = out.lines().rfind(|l| l.contains("present"));
     assert_eq!(
         listed,
-        Some("call_in  speaker  \"Video-In\"  present"),
+        Some("call_in  speaker  \"Video-In\"  present  clients: -"),
+        "{out}"
+    );
+
+    env.devices.foreign(
+        "alsa_output.usb-headset",
+        lt_engine::ports::EndpointKind::Sink,
+    );
+    *lock(&env.devices.default_sink) = Some("alsa_output.usb-headset".into());
+    lock(&env.devices.clients).insert("call_in".into(), vec!["Firefox".into(), "Zoom".into()]);
+    assert_eq!(env.lt("devices list").await, OK);
+    let out = env.screen.out();
+    let listed = out.lines().rfind(|l| l.starts_with("call_in  "));
+    assert_eq!(
+        listed,
+        Some("call_in  speaker  \"Video-In\"  present  clients: Firefox, Zoom"),
+        "{out}"
+    );
+    let default_line = out.lines().rfind(|l| l.contains("alsa_output.usb-headset"));
+    assert_eq!(
+        default_line,
+        Some("  alsa_output.usb-headset  sink  \"alsa_output.usb-headset\"  (default)"),
         "{out}"
     );
 }

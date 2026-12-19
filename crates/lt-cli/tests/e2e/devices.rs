@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use lt_e2e::fake::Script;
-use lt_e2e::{AudioServer, PERSISTENCE, Sandbox};
+use lt_e2e::{AudioServer, PERSISTENCE, Sandbox, Signal};
 
 use crate::{VIDEO_PROFILE, sandbox, video_with};
 
@@ -309,4 +309,73 @@ fn removing_a_persistent_device_with_an_unwritable_persistence_dir_unloads_nothi
         "the failed removal changed something:\n{failed}"
     );
     assert_eq!(before.endpoints, ["x"]);
+}
+
+/// With a run active in one `lt` process, `lt devices list` in another lists no client for
+/// the run's speaker nor for the managed speaker it plays into; a `pw-play` stream into the
+/// input speaker is listed as a client while the running translation still is not.
+#[test]
+#[ignore = "end-to-end: run with scripts/e2e"]
+fn speaker_clients_list_external_player_and_skip_active_run() {
+    let mut sb = sandbox();
+    let profile = VIDEO_PROFILE.replace("output = \"e2e_out\"", "output = \"e2e_tv\"");
+    let (audio, _fake) = video_with(&mut sb, Script::default(), &profile);
+    sb.lt(&["devices", "add-speaker", "e2e_tv"])
+        .run()
+        .expect_code(0);
+
+    let mut lt = sb.lt(&["run", "video"]).spawn();
+    lt.wait_for_line("waiting for sound", 10 * SECOND);
+
+    // Active run in another process must not be listed as a client.
+    let list = sb.lt(&["devices", "list"]).run();
+    list.expect_code(0);
+    let line = list
+        .stdout
+        .lines()
+        .find(|l| l.starts_with("e2e_in  "))
+        .unwrap_or_else(|| panic!("missing e2e_in line:\n{list}"));
+    assert!(
+        line.ends_with("  clients: -"),
+        "active run appeared as client:\n{list}"
+    );
+
+    // External `pw-play` stream into `e2e_in` is listed; the active run still is not.
+    let wav = sb.path("tmp/client.wav");
+    Signal::new().silence(10.0).write_wav(&wav);
+    let player = audio.play("e2e_in", &wav);
+    player.wait_linked(10 * SECOND);
+
+    let list = sb.lt(&["devices", "list"]).run();
+    list.expect_code(0);
+    let line = list
+        .stdout
+        .lines()
+        .find(|l| l.starts_with("e2e_in  "))
+        .unwrap_or_else(|| panic!("missing e2e_in line:\n{list}"));
+    let (_, clients) = line
+        .split_once("  clients: ")
+        .unwrap_or_else(|| panic!("missing clients column:\n{list}"));
+    let entries: Vec<&str> = clients.split(", ").collect();
+    assert_eq!(entries.len(), 1, "expected only pw-play client:\n{list}");
+    assert!(
+        entries[0] == "pw-play" || entries[0] == "pw-cat",
+        "unexpected client name `{}`:\n{list}",
+        entries[0]
+    );
+
+    // The run's playback into managed `e2e_tv` comes from another process and is not a client.
+    let line = list
+        .stdout
+        .lines()
+        .find(|l| l.starts_with("e2e_tv  "))
+        .unwrap_or_else(|| panic!("missing e2e_tv line:\n{list}"));
+    assert!(
+        line.ends_with("  clients: -"),
+        "running translation appeared as client of its output:\n{list}"
+    );
+
+    drop(player);
+    lt.interrupt();
+    lt.wait(10 * SECOND).expect_code(0);
 }

@@ -267,6 +267,8 @@ pub struct DeviceList {
     pub devices: Vec<DeviceStatus>,
     /// Managed ids found on the server but not in the config (left by a crash).
     pub orphans: Vec<String>,
+    /// System default audio output endpoint, if known.
+    pub default_sink: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -274,6 +276,8 @@ pub struct DeviceStatus {
     pub device: Device,
     pub presence: Presence,
     pub passthrough: Option<PassthroughStatus>,
+    /// Application names of non-managed streams currently linked to this device.
+    pub clients: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
