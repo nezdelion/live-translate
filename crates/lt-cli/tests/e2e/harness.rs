@@ -108,7 +108,15 @@ fn a_run_in_another_sandbox_is_not_seen() {
         sb.lt(&["keys", "approve", "paid"]).run().expect_code(0);
         let mut lt = sb
             .lt(&[
-                "run", "--from", "e2e_in", "--to", "ru", "--key", "paid", "--out", "e2e_out",
+                "run",
+                "--input",
+                "e2e_in",
+                "--language",
+                "ru",
+                "--key",
+                "paid",
+                "--output",
+                "e2e_out",
             ])
             .spawn();
         lt.wait_for_line("running ad-hoc", 10 * SECOND);

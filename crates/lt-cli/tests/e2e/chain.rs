@@ -679,7 +679,15 @@ fn last_profile_and_cleanup(j: &Journey) {
     let adhoc = start_and_stop(
         sb,
         &[
-            "run", "--from", "e2e_in", "--to", "ru", "--key", "paid", "--out", "e2e_out",
+            "run",
+            "--input",
+            "e2e_in",
+            "--language",
+            "ru",
+            "--key",
+            "paid",
+            "--output",
+            "e2e_out",
         ],
         "ad-hoc",
     );

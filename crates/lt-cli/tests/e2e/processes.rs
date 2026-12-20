@@ -84,7 +84,15 @@ fn commands_on_what_a_run_uses_exit_3_until_it_stops() {
     let rows: [Row; 2] = [
         (
             &[
-                "run", "--from", "e2e_in", "--to", "ru", "--key", "paid", "--out", "e2e_out",
+                "run",
+                "--input",
+                "e2e_in",
+                "--language",
+                "ru",
+                "--key",
+                "paid",
+                "--output",
+                "e2e_out",
             ],
             "an ad-hoc run runs in process",
             &[

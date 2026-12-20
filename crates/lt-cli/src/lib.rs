@@ -10,10 +10,10 @@ use std::io;
 use std::path::Path;
 use std::pin::Pin;
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use lt_engine::EngineHandle;
 use lt_engine::api::{AddKey, ApiError};
-use lt_engine::config::{Device, DeviceKind, Tier};
+use lt_engine::config::{Device, DeviceKind, Direction, Profile, Tier, mic_play_sink};
 
 pub use terminal::Terminal;
 
@@ -61,7 +61,7 @@ enum Command {
     /// Named API keys; values go to the system secret store, never on the command line.
     #[command(subcommand)]
     Keys(KeysCommand),
-    /// Saved translation profiles (create them with `lt config edit`).
+    /// Saved translation profiles (create them with `lt profiles add`).
     #[command(subcommand)]
     Profiles(ProfilesCommand),
     /// The config file.
@@ -184,6 +184,34 @@ enum ProfilesCommand {
     Show {
         name: String,
     },
+    /// Creates an empty profile.
+    Add {
+        name: String,
+    },
+    /// Appends a direction to a profile.
+    AddDirection {
+        profile: String,
+        id: String,
+        /// Endpoint to translate from.
+        #[arg(long)]
+        input: String,
+        /// Target language (default: your language from `lt config language`).
+        #[arg(long)]
+        language: Option<String>,
+        /// Key to use.
+        #[arg(long)]
+        key: String,
+        /// Endpoint to play into (default: the default output).
+        #[arg(long)]
+        output: Option<String>,
+    },
+    /// Changes fields of one direction in a profile.
+    Set(SetDirectionArgs),
+    /// Removes one direction from a profile.
+    RemoveDirection {
+        profile: String,
+        id: String,
+    },
     Rename {
         old: String,
         new: String,
@@ -204,35 +232,77 @@ enum ProfilesCommand {
     },
 }
 
+#[derive(Args)]
+#[command(group(
+    ArgGroup::new("fields")
+        .required(true)
+        .multiple(true)
+        .args(["input", "language", "key", "output"])
+))]
+struct SetDirectionArgs {
+    profile: String,
+    id: String,
+    #[arg(long)]
+    input: Option<String>,
+    #[arg(long)]
+    language: Option<String>,
+    #[arg(long)]
+    key: Option<String>,
+    #[arg(long)]
+    output: Option<String>,
+}
+
+impl SetDirectionArgs {
+    fn apply(self, dir: &mut Direction) {
+        if let Some(input) = self.input {
+            dir.input = input;
+        }
+        if let Some(language) = self.language {
+            dir.target_language = language;
+        }
+        if let Some(key) = self.key {
+            dir.key = key;
+        }
+        if let Some(output) = self.output {
+            dir.output = Some(output);
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum ConfigCommand {
     /// Edits a copy of the config in $EDITOR and applies it when the editor closes.
     Edit,
+    /// Shows or sets your own language (default target for new listening directions).
+    Language {
+        /// Language code to set (omit to show the current value).
+        code: Option<String>,
+    },
 }
 
 #[derive(Args)]
 struct RunArgs {
     /// Profile to run (default: the last one run).
-    #[arg(conflicts_with = "from")]
+    #[arg(conflicts_with = "input")]
     profile: Option<String>,
     /// Ad-hoc: endpoint to translate from.
-    #[arg(long, requires_all = ["to", "key"])]
-    from: Option<String>,
-    /// Ad-hoc: target language.
-    #[arg(long, requires = "from")]
-    to: Option<String>,
+    #[arg(long, requires = "key")]
+    input: Option<String>,
+    /// Ad-hoc: target language (default: your language from `lt config language`).
+    #[arg(long, requires = "input")]
+    language: Option<String>,
     /// Ad-hoc: key to use.
-    #[arg(long, requires = "from")]
+    #[arg(long, requires = "input")]
     key: Option<String>,
     /// Ad-hoc: endpoint to play into (default: the default output).
-    #[arg(long, requires = "from")]
-    out: Option<String>,
-    #[arg(long, requires = "from")]
+    #[arg(long, requires = "input")]
+    output: Option<String>,
+    #[arg(long, requires = "input")]
     voice: Option<String>,
-    #[arg(long, requires = "from")]
+    #[arg(long, requires = "input")]
     speed: Option<f64>,
     /// Ad-hoc: also speak speech that is already in the target language.
-    #[arg(long, requires = "from")]
+    #[arg(long, requires = "input")]
     echo: bool,
 }
 
@@ -243,7 +313,7 @@ fn fail(console: &mut dyn Console, error: &ApiError) -> u8 {
         ApiError::RunElsewhere(_) => RUN_ELSEWHERE,
         ApiError::NoDefaultProfile { profiles } => {
             if profiles.is_empty() {
-                console.err("no profiles yet; create one with `lt config edit`");
+                console.err("no profiles yet; create one with `lt profiles add`");
             } else {
                 console.err(&format!("profiles: {}", profiles.join(", ")));
             }
@@ -319,7 +389,7 @@ pub async fn run(
         Command::Providers(command) => providers(&engine, console, command).await,
         Command::Keys(command) => keys(&engine, console, command).await,
         Command::Profiles(command) => profiles(&engine, console, command).await,
-        Command::Config(ConfigCommand::Edit) => edit::edit(&engine, console).await,
+        Command::Config(command) => config(&engine, console, command).await,
         Command::Run(args) => run::run(&engine, console, args).await,
     }
 }
@@ -530,6 +600,88 @@ async fn keys(engine: &EngineHandle, console: &mut dyn Console, command: KeysCom
     }
 }
 
+async fn config(engine: &EngineHandle, console: &mut dyn Console, command: ConfigCommand) -> u8 {
+    match command {
+        ConfigCommand::Edit => edit::edit(engine, console).await,
+        ConfigCommand::Language { code: None } => match engine.settings().await {
+            Ok(settings) => {
+                match settings.language {
+                    Some(language) => console.out(&language),
+                    None => {
+                        console.out("no language set; set one with `lt config language <code>`");
+                    }
+                }
+                OK
+            }
+            Err(e) => fail(console, &e),
+        },
+        ConfigCommand::Language { code: Some(code) } => {
+            let mut settings = match engine.settings().await {
+                Ok(settings) => settings,
+                Err(e) => return fail(console, &e),
+            };
+            settings.language = Some(code);
+            done(console, engine.set_settings(settings).await)
+        }
+    }
+}
+
+pub(crate) async fn resolve_language(
+    engine: &EngineHandle,
+    language: Option<String>,
+    output: Option<&str>,
+) -> Result<String, ApiError> {
+    if let Some(language) = language {
+        return Ok(language);
+    }
+    if let Some(output) = output {
+        let list = engine.devices().await?;
+        let is_mic = list.devices.iter().any(|d| {
+            d.device.kind == DeviceKind::Mic
+                && (d.device.id == output || mic_play_sink(&d.device.id) == output)
+        });
+        if is_mic {
+            return Err(ApiError::Failed(format!(
+                "`{output}` is a virtual microphone; pass `--language` with the other side's language"
+            )));
+        }
+    }
+    engine.settings().await?.language.ok_or_else(|| {
+        ApiError::Failed(
+            "no language set; pass `--language` or run `lt config language <code>`".into(),
+        )
+    })
+}
+
+async fn load_profile(engine: &EngineHandle, name: &str) -> Result<Profile, ApiError> {
+    engine
+        .profiles()
+        .await?
+        .into_iter()
+        .find(|p| p.name == name)
+        .ok_or_else(|| ApiError::NotFound(format!("no profile `{name}`")))
+}
+
+async fn edit_profile(
+    engine: &EngineHandle,
+    console: &mut dyn Console,
+    name: &str,
+    change: impl FnOnce(&mut Profile) -> Result<(), ApiError>,
+) -> u8 {
+    let mut profile = match load_profile(engine, name).await {
+        Ok(p) => p,
+        Err(e) => return fail(console, &e),
+    };
+    if let Err(e) = change(&mut profile) {
+        return fail(console, &e);
+    }
+    done(console, engine.update_profile(profile).await)
+}
+
+fn direction_not_found(profile: &str, id: &str) -> ApiError {
+    ApiError::NotFound(format!("no direction `{id}` in profile `{profile}`"))
+}
+
 async fn profiles(
     engine: &EngineHandle,
     console: &mut dyn Console,
@@ -538,7 +690,7 @@ async fn profiles(
     match command {
         ProfilesCommand::List => match engine.profiles().await {
             Ok(list) if list.is_empty() => {
-                console.out("no profiles yet; create one with `lt config edit`");
+                console.out("no profiles yet; create one with `lt profiles add`");
                 OK
             }
             Ok(list) => {
@@ -549,16 +701,67 @@ async fn profiles(
             }
             Err(e) => fail(console, &e),
         },
-        ProfilesCommand::Show { name } => match engine.profiles().await {
-            Ok(list) => match list.iter().find(|p| p.name == name) {
-                Some(profile) => {
-                    console.out(&show::profile(profile));
-                    OK
-                }
-                None => fail(console, &ApiError::Failed(format!("no profile `{name}`"))),
-            },
+        ProfilesCommand::Show { name } => match load_profile(engine, &name).await {
+            Ok(profile) => {
+                console.out(&show::profile(&profile));
+                OK
+            }
             Err(e) => fail(console, &e),
         },
+        ProfilesCommand::Add { name } => done(
+            console,
+            engine
+                .create_profile(Profile {
+                    name,
+                    directions: Vec::new(),
+                })
+                .await,
+        ),
+        ProfilesCommand::AddDirection {
+            profile,
+            id,
+            input,
+            language,
+            key,
+            output,
+        } => {
+            let language = match resolve_language(engine, language, output.as_deref()).await {
+                Ok(language) => language,
+                Err(e) => return fail(console, &e),
+            };
+            edit_profile(engine, console, &profile, |p| {
+                let mut dir = Direction::new(&id, &input, &language, &key);
+                dir.output = output;
+                p.directions.push(dir);
+                Ok(())
+            })
+            .await
+        }
+        ProfilesCommand::Set(args) => {
+            let profile = args.profile.clone();
+            edit_profile(engine, console, &profile, |p| {
+                let dir = p
+                    .directions
+                    .iter_mut()
+                    .find(|d| d.id == args.id)
+                    .ok_or_else(|| direction_not_found(&profile, &args.id))?;
+                args.apply(dir);
+                Ok(())
+            })
+            .await
+        }
+        ProfilesCommand::RemoveDirection { profile, id } => {
+            edit_profile(engine, console, &profile, |p| {
+                let pos = p
+                    .directions
+                    .iter()
+                    .position(|d| d.id == id)
+                    .ok_or_else(|| direction_not_found(&profile, &id))?;
+                p.directions.remove(pos);
+                Ok(())
+            })
+            .await
+        }
         ProfilesCommand::Rename { old, new } => {
             done(console, engine.rename_profile(&old, &new).await)
         }

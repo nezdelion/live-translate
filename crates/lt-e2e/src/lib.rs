@@ -44,7 +44,7 @@
 //! let mut output = audio.record("e2e_out");
 //! output.wait_linked(5 * SECOND);
 //! let mut lt = sb
-//!     .lt(&["run", "--from", "e2e_in", "--to", "ru", "--key", "paid", "--out", "e2e_out"])
+//!     .lt(&["run", "--input", "e2e_in", "--language", "ru", "--key", "paid", "--output", "e2e_out"])
 //!     .spawn();
 //! lt.wait_for_line("waiting for sound", 10 * SECOND);
 //! let wav = sb.path("tmp/tone.wav");

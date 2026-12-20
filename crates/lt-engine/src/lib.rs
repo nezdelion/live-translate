@@ -589,8 +589,10 @@ impl EngineHandle {
 
     pub async fn settings(&self) -> Result<Settings, ApiError> {
         self.op(|ctx| {
+            let config = ctx.store.config()?;
             Ok(Settings {
-                auto_start: ctx.store.config()?.auto_start,
+                auto_start: config.auto_start,
+                language: config.language,
             })
         })
         .await
@@ -600,6 +602,7 @@ impl EngineHandle {
         self.op(move |ctx| {
             mutate(ctx, |c| {
                 c.auto_start = settings.auto_start;
+                c.language = settings.language;
                 Ok(())
             })
         })

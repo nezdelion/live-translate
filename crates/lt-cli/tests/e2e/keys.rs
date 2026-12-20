@@ -164,7 +164,15 @@ fn key_without_a_value_fails_at_start_with_a_hint() {
     );
     let run = sb
         .lt(&[
-            "run", "--from", "e2e_in", "--to", "ru", "--key", "empty", "--out", "e2e_out",
+            "run",
+            "--input",
+            "e2e_in",
+            "--language",
+            "ru",
+            "--key",
+            "empty",
+            "--output",
+            "e2e_out",
         ])
         .run();
     run.expect_code(1);
@@ -439,7 +447,15 @@ pub(crate) fn translate_once(
 
 fn adhoc(sb: &Sandbox, key: &str) -> lt_e2e::Proc {
     sb.lt(&[
-        "run", "--from", "e2e_in", "--to", "ru", "--key", key, "--out", "e2e_out",
+        "run",
+        "--input",
+        "e2e_in",
+        "--language",
+        "ru",
+        "--key",
+        key,
+        "--output",
+        "e2e_out",
     ])
     .spawn()
 }

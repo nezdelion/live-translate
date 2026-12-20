@@ -701,7 +701,15 @@ fn an_orphan_used_by_a_profile_is_not_removed() {
 #[ignore = "end-to-end: run with scripts/e2e"]
 fn an_orphan_used_by_another_process_is_not_removed() {
     let run = [
-        "run", "--from", "e2e_in", "--to", "ru", "--key", "paid", "--out", "vm_play",
+        "run",
+        "--input",
+        "e2e_in",
+        "--language",
+        "ru",
+        "--key",
+        "paid",
+        "--output",
+        "vm_play",
     ];
     busy_orphan(&run, (3, "an ad-hoc run runs in process"));
 }

@@ -12,6 +12,8 @@ pub struct Config {
     #[serde(default)]
     pub auto_start: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_profile: Option<String>,
     #[serde(default)]
     pub providers: IndexMap<String, Provider>,
@@ -42,6 +44,7 @@ impl Default for Config {
         };
         Self {
             auto_start: false,
+            language: None,
             last_profile: None,
             providers: IndexMap::from([("gemini".to_owned(), gemini)]),
             keys: IndexMap::from([
@@ -270,6 +273,7 @@ mod tests {
 
     const FULL: &str = r#"
 auto_start = true
+language = "ru"
 last_profile = "call"
 
 [providers.gemini]
@@ -372,9 +376,11 @@ key = "free"
             (&d.output, &d.voice, &d.source_language),
             (&None, &None, &None)
         );
-        // `enabled = true` is omitted when serializing.
+        // `enabled = true` and `language = None` are omitted when serializing.
         let serialized = toml::to_string(&config).unwrap();
         assert!(!serialized.contains("enabled"), "{serialized}");
+        assert!(!serialized.contains("\nlanguage"), "{serialized}");
+        assert!(!serialized.starts_with("language"), "{serialized}");
     }
 
     #[test]

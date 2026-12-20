@@ -2,7 +2,8 @@
 
 use lt_engine::EngineHandle;
 use lt_engine::api::{
-    Delivery, DirectionState, EventKind, Outcome, RunEnd, RunId, StartRequest, TranscriptKind,
+    ApiError, Delivery, DirectionState, EventKind, Outcome, RunEnd, RunId, StartRequest,
+    TranscriptKind,
 };
 use lt_engine::config::{ADHOC_DIRECTION_ID, Direction};
 
@@ -26,22 +27,24 @@ fn state(state: DirectionState) -> &'static str {
     }
 }
 
-fn request(args: RunArgs) -> StartRequest {
-    match (args.from, args.to, args.key) {
-        (Some(from), Some(to), Some(key)) => {
-            let mut direction = Direction::new(ADHOC_DIRECTION_ID, &from, &to, &key);
-            direction.output = args.out;
+async fn request(engine: &EngineHandle, args: RunArgs) -> Result<StartRequest, ApiError> {
+    match (args.input, args.key) {
+        (Some(input), Some(key)) => {
+            let language =
+                crate::resolve_language(engine, args.language, args.output.as_deref()).await?;
+            let mut direction = Direction::new(ADHOC_DIRECTION_ID, &input, &language, &key);
+            direction.output = args.output;
             direction.voice = args.voice;
             direction.echo_target_language = args.echo;
             if let Some(speed) = args.speed {
                 direction.playback_speed = speed;
             }
-            StartRequest::AdHoc(direction)
+            Ok(StartRequest::AdHoc(direction))
         }
-        // Clap requires `--to` and `--key` with `--from`.
-        _ => args
+        // Clap requires `--key` with `--input`.
+        _ => Ok(args
             .profile
-            .map_or(StartRequest::Last, StartRequest::Profile),
+            .map_or(StartRequest::Last, StartRequest::Profile)),
     }
 }
 
@@ -76,12 +79,16 @@ async fn finish(
 }
 
 pub async fn run(engine: &EngineHandle, console: &mut dyn Console, args: RunArgs) -> u8 {
+    let req = match request(engine, args).await {
+        Ok(req) => req,
+        Err(e) => return fail(console, &e),
+    };
     let _ = engine.restore_passthrough().await;
     let mut events = engine.subscribe();
     let mut interrupted = console.interrupted();
     let prior_outcome = engine.status().await.last_outcome.map(|end| end.run_id);
     let id = tokio::select! {
-        result = engine.start(request(args)) => match result {
+        result = engine.start(req) => match result {
             Ok(id) => id,
             Err(e) => return fail(console, &e),
         },

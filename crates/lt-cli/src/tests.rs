@@ -244,7 +244,11 @@ async fn help_needs_no_engine_and_bad_usage_exits_2() {
         USAGE
     );
     assert!(env.screen.err().contains("unexpected argument '--value'"));
-    assert_eq!(env.lt("run video --from video_in").await, USAGE);
+    assert_eq!(
+        env.lt("run video --input video_in --language ru --key free")
+            .await,
+        USAGE
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -368,6 +372,239 @@ async fn profile_commands() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn profile_create_and_direction_commands() {
+    let env = Env::with(None, "fake");
+    // Runs one command on a clean screen.
+    let lt = async |args: &str| {
+        lock(&env.screen.out).clear();
+        lock(&env.screen.err).clear();
+        env.lt(args).await
+    };
+    // No profiles yet: hints point to `lt profiles add`.
+    assert_eq!(lt("profiles list").await, OK);
+    assert!(env.screen.out().contains("lt profiles add"));
+    assert_eq!(lt("run").await, USAGE);
+    assert!(env.screen.err().contains("lt profiles add"));
+    assert_eq!(lt("--help").await, OK);
+    assert!(env.screen.out().contains("lt profiles add"));
+
+    // Two directions without the editor.
+    assert_eq!(lt("profiles add main").await, OK);
+    assert_eq!(
+        lt("profiles add-direction main video --input video_in --language ru --key free").await,
+        OK
+    );
+    assert_eq!(
+        lt("profiles add-direction main call --input call_in --language en --key free --output translated")
+            .await,
+        OK
+    );
+    assert_eq!(lt("profiles show main").await, OK);
+    let shown = env.screen.out();
+    assert!(
+        shown.contains("video: video_in -> ru (key free)")
+            && shown.contains("call: call_in -> en (key free)")
+            && shown.contains("output: translated")
+            && shown.contains("playback_speed 1, echo_target_language no"),
+        "{shown}"
+    );
+
+    // Change one field while keeping the others.
+    assert_eq!(lt("profiles set main video --output video_out").await, OK);
+    assert_eq!(lt("profiles set main video --language de").await, OK);
+    assert_eq!(lt("profiles show main").await, OK);
+    let shown = env.screen.out();
+    assert!(
+        shown.contains("video: video_in -> de (key free)\n   output: video_out"),
+        "{shown}"
+    );
+
+    // Usage errors (exit 2).
+    assert_eq!(lt("profiles set main video").await, USAGE);
+    assert_eq!(lt("profiles add-direction main extra").await, USAGE);
+
+    // Errors leave the profile unchanged (exit 1).
+    let before = env.config();
+    assert_eq!(lt("profiles add main").await, FAILED);
+    assert!(env.screen.err().contains("`main`"));
+    assert_eq!(
+        lt("profiles add-direction missing extra --input video_in --language ru --key free").await,
+        FAILED
+    );
+    assert!(env.screen.err().contains("`missing`"));
+    assert_eq!(
+        lt("profiles add-direction main video --input video_in --language ru --key free").await,
+        FAILED
+    );
+    assert!(env.screen.err().contains("duplicate direction id `video`"));
+    assert_eq!(
+        lt("profiles add-direction main extra --input video_in --language ru --key nokey").await,
+        FAILED
+    );
+    let err = env.screen.err();
+    assert!(err.contains("extra") && err.contains("nokey"), "{err}");
+    assert_eq!(lt("profiles set main nope --language de").await, FAILED);
+    assert!(env.screen.err().contains("`nope`"));
+    assert_eq!(lt("profiles remove-direction main nope").await, FAILED);
+    assert!(env.screen.err().contains("`nope`"));
+    assert_eq!(env.config(), before);
+
+    // Profile running in another process exits 3.
+    let lease = lt_engine::ports::HostServices::acquire_run_lease(
+        &*env.host,
+        &lt_engine::ports::RunInfo {
+            pid: 42424,
+            run_id: 1,
+            profile: Some("main".into()),
+            endpoints: vec!["video_in".into()],
+            keys: vec!["free".into()],
+            providers: vec!["gemini".into()],
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        lt("profiles set main video --language fr").await,
+        RUN_ELSEWHERE
+    );
+    let err = env.screen.err();
+    assert!(err.contains("main") && err.contains("42424"), "{err}");
+    drop(lease);
+
+    // Remove a direction.
+    assert_eq!(lt("profiles remove-direction main call").await, OK);
+    assert_eq!(lt("profiles show main").await, OK);
+    let shown = env.screen.out();
+    assert!(
+        shown.contains("video:") && !shown.contains("call:"),
+        "{shown}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn my_language_commands_and_defaults() {
+    let env = Env::with(None, "gemini-live");
+    lock(&env.secrets.env).insert("GEMINI_API_KEY_FREE".into(), "env-free".into());
+    let lt = async |args: &str| {
+        lock(&env.screen.out).clear();
+        lock(&env.screen.err).clear();
+        env.lt(args).await
+    };
+
+    // Setup: one virtual speaker, one virtual mic, one profile.
+    assert_eq!(lt("devices add-speaker video_in").await, OK);
+    assert_eq!(lt("devices add-mic lt_speak").await, OK);
+    assert_eq!(lt("profiles add main").await, OK);
+
+    // No language set yet: show reports none; omitted --language tells how to set it.
+    assert_eq!(lt("config language").await, OK);
+    assert!(
+        env.screen.out().contains("lt config language"),
+        "{}",
+        env.screen.out()
+    );
+
+    let before = env.config();
+    assert_eq!(
+        lt("profiles add-direction main tv --input video_in --key free").await,
+        FAILED
+    );
+    assert!(
+        env.screen.err().contains("lt config language"),
+        "{}",
+        env.screen.err()
+    );
+    assert_eq!(lt("run --input video_in --key free").await, FAILED);
+    assert!(
+        env.screen.err().contains("lt config language"),
+        "{}",
+        env.screen.err()
+    );
+    assert_eq!(env.config(), before);
+
+    // Empty language is rejected naming `language`.
+    lock(&env.screen.err).clear();
+    let mut screen = env.screen.clone();
+    let code = run(
+        vec![
+            "lt".into(),
+            "config".into(),
+            "language".into(),
+            String::new(),
+        ],
+        || Ok(env.engine()),
+        &mut screen,
+    )
+    .await;
+    assert_eq!(code, FAILED);
+    assert!(
+        env.screen.err().contains("language"),
+        "{}",
+        env.screen.err()
+    );
+
+    // Set and show my language.
+    assert_eq!(lt("config language ru").await, OK);
+    assert_eq!(lt("config language").await, OK);
+    assert_eq!(env.screen.out(), "ru");
+
+    // New listening direction takes my language.
+    assert_eq!(
+        lt("profiles add-direction main tv --input video_in --key free").await,
+        OK
+    );
+    assert_eq!(lt("profiles show main").await, OK);
+    assert!(
+        env.screen.out().contains("tv: video_in -> ru (key free)"),
+        "{}",
+        env.screen.out()
+    );
+
+    // Speaking direction (output is a virtual microphone) needs --language.
+    let before = env.config();
+    assert_eq!(
+        lt("profiles add-direction main talk --input mic_in --key free --output lt_speak").await,
+        FAILED
+    );
+    let err = env.screen.err();
+    assert!(
+        err.contains("--language") && err.contains("other side"),
+        "{err}"
+    );
+    assert_eq!(
+        lt("run --input mic_in --key free --output lt_speak").await,
+        FAILED
+    );
+    let err = env.screen.err();
+    assert!(
+        err.contains("--language") && err.contains("other side"),
+        "{err}"
+    );
+    assert_eq!(env.config(), before);
+
+    // Later change of my language leaves existing directions as they are.
+    assert_eq!(lt("config language de").await, OK);
+    assert_eq!(lt("profiles show main").await, OK);
+    assert!(
+        env.screen.out().contains("tv: video_in -> ru (key free)"),
+        "{}",
+        env.screen.out()
+    );
+
+    // Ad-hoc run without --language takes my language (now `de`).
+    lock(&env.screen.out).clear();
+    lock(&env.screen.err).clear();
+    let running = env.spawn("run --input video_in --key free");
+    until(|| env.screen.out().contains("running ad-hoc")).await;
+    speak(&env).await;
+    until(|| env.kind.session_count() == 1).await;
+    assert_eq!(env.kind.with_session(0, |s| s.config.target.clone()), "de");
+    env.screen.interrupt.notify_one();
+    assert_eq!(running.await.unwrap(), OK);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn config_edit_applies_a_valid_draft() {
     let env = Env::new();
     env.screen.editor(|path| {
@@ -478,7 +715,7 @@ async fn run_without_default_profile_exits_2() {
 #[tokio::test(flavor = "multi_thread")]
 async fn ad_hoc_run_saves_no_profile() {
     let env = Env::new();
-    let running = env.spawn("run --from video_in --to ru --key free");
+    let running = env.spawn("run --input video_in --language ru --key free");
     until(|| env.screen.out().contains("running ad-hoc")).await;
     env.screen.interrupt.notify_one();
     assert_eq!(running.await.unwrap(), OK);
@@ -509,11 +746,6 @@ async fn readme_commands_work_as_written() {
     let readme = include_str!("../../../README.md");
     let usage = &readme[readme.find("## Usage").unwrap()..readme.find("## Development").unwrap()];
     let blocks: Vec<&str> = usage.split("```").skip(1).step_by(2).collect();
-    let profile = blocks
-        .iter()
-        .find_map(|b| b.strip_prefix("toml\n"))
-        .unwrap()
-        .to_owned();
     let commands: Vec<&str> = blocks
         .iter()
         .filter_map(|b| b.strip_prefix("sh\n"))
@@ -523,12 +755,17 @@ async fn readme_commands_work_as_written() {
     for entry in [
         "lt devices add-speaker",
         "lt keys add",
+        "lt config language",
+        "lt profiles add",
+        "lt profiles add-direction",
         "lt config edit",
         "lt run video",
         "lt devices reconcile",
     ] {
         assert!(
-            commands.iter().any(|c| c.starts_with(entry)),
+            commands
+                .iter()
+                .any(|c| *c == entry || c.starts_with(&format!("{entry} "))),
             "`{entry}` not found in {commands:?}"
         );
     }
@@ -536,10 +773,7 @@ async fn readme_commands_work_as_written() {
     let env = Env::with(None, "gemini-live");
     lock(&env.secrets.env).insert("GEMINI_API_KEY".into(), "env-paid".into());
     lock(&env.secrets.env).insert("GEMINI_API_KEY_FREE".into(), "env-free".into());
-    env.screen.editor(move |path| {
-        let text = std::fs::read_to_string(path).unwrap();
-        std::fs::write(path, format!("{text}\n{profile}")).unwrap();
-    });
+    env.screen.editor(|_| {});
     for command in commands {
         let args = command.strip_prefix("lt ").unwrap();
         if args.starts_with("keys add") {

@@ -399,10 +399,33 @@ async fn device_key_and_settings_commands() {
     );
 
     h.engine
-        .set_settings(Settings { auto_start: true })
+        .set_settings(Settings {
+            auto_start: true,
+            language: Some("ru".into()),
+        })
         .await
         .unwrap();
-    assert!(h.engine.settings().await.unwrap().auto_start);
+    assert_eq!(
+        h.engine.settings().await.unwrap(),
+        Settings {
+            auto_start: true,
+            language: Some("ru".into()),
+        }
+    );
+    let err = h
+        .engine
+        .set_settings(Settings {
+            auto_start: true,
+            language: Some(String::new()),
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("language"), "{err}");
+    assert_eq!(
+        h.engine.settings().await.unwrap().language.as_deref(),
+        Some("ru")
+    );
 
     let message = h
         .engine

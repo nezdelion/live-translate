@@ -367,13 +367,13 @@ fn crash_restore_after_sigkill_and_no_restore_on_device_commands() {
     let mut crashed = sb
         .lt(&[
             "run",
-            "--from",
+            "--input",
             "e2e_mic_src",
-            "--to",
+            "--language",
             "en",
             "--key",
             "paid",
-            "--out",
+            "--output",
             "lt_speak",
         ])
         .spawn();
@@ -411,13 +411,13 @@ fn crash_restore_after_sigkill_and_no_restore_on_device_commands() {
     let mut other = sb
         .lt(&[
             "run",
-            "--from",
+            "--input",
             "lt_listen",
-            "--to",
+            "--language",
             "ru",
             "--key",
             "paid",
-            "--out",
+            "--output",
             "e2e_hp",
         ])
         .spawn();
@@ -677,13 +677,13 @@ output = "lt_speak"
     let mut lt2 = sb
         .lt(&[
             "run",
-            "--from",
+            "--input",
             "e2e_mic_src",
-            "--to",
+            "--language",
             "en",
             "--key",
             "free",
-            "--out",
+            "--output",
             "lt_speak",
         ])
         .spawn();

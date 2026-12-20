@@ -160,6 +160,9 @@ pub fn validate(config: &Config, kinds: &ProviderRegistry) -> Result<(), Vec<Val
         kinds,
         errors: Vec::new(),
     };
+    if config.language.as_deref().is_some_and(str::is_empty) {
+        v.error("language", "language is empty");
+    }
     v.providers();
     v.keys();
     v.devices();
@@ -762,6 +765,8 @@ mod tests {
         bad_env.keys["paid"].env_var = Some("MY KEY".into());
         let mut empty_name = base();
         empty_name.profiles[0].name = String::new();
+        let mut empty_language = base();
+        empty_language.language = Some(String::new());
         let mut bad_device_id = base();
         bad_device_id.devices[0].id = "video in".into();
         bad_device_id.profiles.clear();
@@ -781,6 +786,11 @@ mod tests {
                 "duplicate profile",
                 duplicate_profile,
                 "profiles.video: duplicate profile name",
+            ),
+            (
+                "empty language",
+                empty_language,
+                "language: language is empty",
             ),
             (
                 "empty name",
