@@ -693,6 +693,10 @@ fn prepare(ctx: &Ctx, run_id: RunId, request: StartRequest) -> Result<Prepared, 
             .last_profile
             .as_deref()
             .and_then(named)
+            .or_else(|| match config.profiles.as_slice() {
+                [only] => named(&only.name),
+                _ => None,
+            })
             .ok_or_else(|| ApiError::NoDefaultProfile {
                 profiles: config.profiles.iter().map(|p| p.name.clone()).collect(),
             })?,

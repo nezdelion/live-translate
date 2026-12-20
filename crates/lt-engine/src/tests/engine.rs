@@ -75,6 +75,20 @@ async fn quick<F: Future>(limit: u64, future: F) -> F::Output {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn last_without_history_starts_the_only_profile() {
+    let h = harness();
+    h.engine.delete_profile("both").await.unwrap();
+    assert!(matches!(
+        h.engine.start(StartRequest::Last).await,
+        Err(ApiError::NoDefaultProfile { .. })
+    ));
+    h.engine.delete_profile("call").await.unwrap();
+    h.engine.start(StartRequest::Last).await.unwrap();
+    let run = h.engine.status().await.run.unwrap();
+    assert_eq!(run.profile.as_deref(), Some("video"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn starts_named_last_and_ad_hoc_and_switches() {
     let h = harness();
     let mut events = h.engine.subscribe();

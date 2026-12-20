@@ -1514,7 +1514,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lt-bootstrap"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "futures-util",
  "log",
@@ -1536,7 +1536,7 @@ dependencies = [
 
 [[package]]
 name = "lt-cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "clap",
  "jiff",
@@ -1553,7 +1553,7 @@ dependencies = [
 
 [[package]]
 name = "lt-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "indexmap",
@@ -1567,7 +1567,7 @@ dependencies = [
 
 [[package]]
 name = "lt-dsp"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "lt-core",
@@ -1578,7 +1578,7 @@ dependencies = [
 
 [[package]]
 name = "lt-e2e"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -1592,7 +1592,7 @@ dependencies = [
 
 [[package]]
 name = "lt-engine"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "fastrand",
  "lt-core",
@@ -1609,7 +1609,7 @@ dependencies = [
 
 [[package]]
 name = "lt-gemini"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1630,7 +1630,7 @@ dependencies = [
 
 [[package]]
 name = "lt-platform"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "lt-core",
@@ -1645,7 +1645,7 @@ dependencies = [
 
 [[package]]
 name = "lt-secrets"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "keyring",
  "keyring-core",
@@ -1654,7 +1654,7 @@ dependencies = [
 
 [[package]]
 name = "lt-testkit"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "lt-core",

@@ -705,10 +705,11 @@ async fn fatal_error_prints_the_error_and_usage_with_exit_1() {
 #[tokio::test(flavor = "multi_thread")]
 async fn run_without_default_profile_exits_2() {
     let env = Env::new();
+    assert_eq!(env.lt("profiles add tv").await, OK);
     assert_eq!(env.lt("run").await, USAGE);
     assert_eq!(
         env.screen.err(),
-        "error: no default profile\nprofiles: video"
+        "error: no default profile\nprofiles: video, tv"
     );
 }
 

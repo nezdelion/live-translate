@@ -110,9 +110,9 @@ lt run
 lt run --input video_in --language ru --key trial
 ```
 
-`lt run` without a name runs the last profile; `--input` and `--key` (with optional
-`--language`, `--output`, `--voice`, `--speed`, `--echo`) run one direction without saving
-a profile (id `adhoc`). Transcripts print as `[12:03:41] tv heard: ...` and
+`lt run` without a name runs the last profile, or the only one if there is just one;
+`--input` and `--key` (with optional `--language`, `--output`, `--voice`, `--speed`,
+`--echo`) run one direction without saving a profile (id `adhoc`). Transcripts print as `[12:03:41] tv heard: ...` and
 `tv said: ...`. Ctrl+C stops and prints the time sent and received with an estimated cost.
 Exit codes: 0 done, 1 error, 2 invalid usage or no default profile, 3 a profile runs in
 another process.
