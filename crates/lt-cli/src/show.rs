@@ -174,8 +174,9 @@ pub fn keys(list: &[KeyInfo]) -> String {
     let mut text = String::new();
     for key in list {
         let value = match &key.value {
-            Ok((Origin::SecretStore, len)) => format!("stored ({len} chars)"),
-            Ok((Origin::Env(var), len)) => format!("from ${var} ({len} chars)"),
+            Ok(Some((Origin::SecretStore, len))) => format!("stored ({len} chars)"),
+            Ok(Some((Origin::Env(var), len))) => format!("from ${var} ({len} chars)"),
+            Ok(None) => "no value".to_owned(),
             Err(why) => why.clone(),
         };
         let env = key

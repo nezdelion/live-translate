@@ -5,7 +5,7 @@ use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -58,6 +58,8 @@ struct Screen {
     out: Arc<Mutex<Vec<String>>>,
     err: Arc<Mutex<Vec<String>>>,
     secrets: Arc<Mutex<VecDeque<String>>>,
+    lines: Arc<Mutex<VecDeque<String>>>,
+    interactive: Arc<AtomicBool>,
     answers: Arc<Mutex<VecDeque<bool>>>,
     editor: Arc<Mutex<Option<Editor>>>,
     /// Paths the editor was opened with.
@@ -75,7 +77,19 @@ impl Console for Screen {
     }
 
     fn secret(&mut self, _: &str) -> io::Result<String> {
-        Ok(lock(&self.secrets).pop_front().expect("scripted secret"))
+        lock(&self.secrets)
+            .pop_front()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "end of input"))
+    }
+
+    fn line(&mut self, _: &str) -> io::Result<String> {
+        lock(&self.lines)
+            .pop_front()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "end of input"))
+    }
+
+    fn interactive(&self) -> bool {
+        self.interactive.load(Ordering::SeqCst)
     }
 
     fn ask(&mut self, _: &str) -> io::Result<bool> {
@@ -381,13 +395,13 @@ async fn profile_create_and_direction_commands() {
         lock(&env.screen.err).clear();
         env.lt(args).await
     };
-    // No profiles yet: hints point to `lt profiles add`.
+    // No profiles yet: hints point to `lt setup`.
     assert_eq!(lt("profiles list").await, OK);
-    assert!(env.screen.out().contains("lt profiles add"));
+    assert!(env.screen.out().contains("lt setup"));
     assert_eq!(lt("run").await, USAGE);
-    assert!(env.screen.err().contains("lt profiles add"));
+    assert!(env.screen.err().contains("lt setup"));
     assert_eq!(lt("--help").await, OK);
-    assert!(env.screen.out().contains("lt profiles add"));
+    assert!(env.screen.out().contains("lt setup"));
 
     // Two directions without the editor.
     assert_eq!(lt("profiles add main").await, OK);
@@ -754,6 +768,7 @@ async fn readme_commands_work_as_written() {
         .filter(|l| l.starts_with("lt "))
         .collect();
     for entry in [
+        "lt setup",
         "lt devices add-speaker",
         "lt keys add",
         "lt config language",
@@ -772,11 +787,21 @@ async fn readme_commands_work_as_written() {
     }
 
     let env = Env::with(None, "gemini-live");
+    add_endpoint(
+        &env.devices,
+        "alsa_output.usb-headset",
+        "USB Headset",
+        lt_engine::ports::EndpointKind::Sink,
+    );
+    *lock(&env.devices.default_sink) = Some("alsa_output.usb-headset".into());
     lock(&env.secrets.env).insert("GEMINI_API_KEY".into(), "env-paid".into());
     lock(&env.secrets.env).insert("GEMINI_API_KEY_FREE".into(), "env-free".into());
     env.screen.editor(|_| {});
     for command in commands {
         let args = command.strip_prefix("lt ").unwrap();
+        if args == "setup" {
+            push_lines(&env.screen, &["ru", "", "n"]);
+        }
         if args.starts_with("keys add") {
             let value = if args.contains("--env") {
                 ""
@@ -1462,4 +1487,494 @@ async fn run_summary_does_not_attribute_accumulated_paid_cost_to_the_current_fre
         !has_key("trial") || has_key("work") || summary.contains("current key trial"),
         "{out}"
     );
+}
+
+fn push_lines(screen: &Screen, items: &[&str]) {
+    lock(&screen.lines).extend(items.iter().map(|s| (*s).to_owned()));
+}
+
+fn add_endpoint(
+    devices: &FakeDevices,
+    name: &str,
+    description: &str,
+    kind: lt_engine::ports::EndpointKind,
+) {
+    lock(&devices.live).push(lt_engine::ports::Endpoint {
+        name: name.into(),
+        description: description.into(),
+        kind,
+        managed: None,
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn setup_listening_only_and_input_ends() {
+    use lt_engine::ports::EndpointKind;
+
+    // Listening only on a fresh config with default output "USB Headset".
+    let env = Env::with(None, "gemini-live");
+    lock(&env.secrets.env).clear();
+    add_endpoint(
+        &env.devices,
+        "alsa_output.usb",
+        "USB Headset",
+        EndpointKind::Sink,
+    );
+    *lock(&env.devices.default_sink) = Some("alsa_output.usb".into());
+    lock(&env.screen.secrets).push_back("valid-key\n".into());
+    // tier=free, language=ru, speech=Enter (default no), start=n
+    push_lines(&env.screen, &["free", "ru", "", "n"]);
+
+    assert_eq!(env.lt("setup").await, OK);
+    let out = env.screen.out();
+    assert!(out.contains("https://aistudio.google.com/apikey"), "{out}");
+    assert!(out.contains("improve its products"), "{out}");
+    assert!(out.contains("USB Headset"), "{out}");
+    assert!(out.contains("LT · App sound"), "{out}");
+    assert!(out.contains("headphones"), "{out}");
+    assert!(!out.contains("LT · Translated mic"), "{out}");
+    assert_eq!(env.secrets.values(), ["valid-key"]);
+    let cfg = env.config();
+    assert!(cfg.contains("id = \"lt_listen\""), "{cfg}");
+    assert!(!cfg.contains("id = \"lt_speak\""), "{cfg}");
+    assert!(cfg.contains("name = \"main\""), "{cfg}");
+    assert!(cfg.contains("target_language = \"ru\""), "{cfg}");
+    assert!(cfg.contains("output = \"alsa_output.usb\""), "{cfg}");
+    assert!(!cfg.contains("id = \"speak\""), "{cfg}");
+
+    // Input ends at the language question: exits 1, no device or profile created.
+    let env2 = Env::with(None, "gemini-live");
+    lock(&env2.secrets.env).clear();
+    add_endpoint(
+        &env2.devices,
+        "alsa_output.usb",
+        "USB Headset",
+        EndpointKind::Sink,
+    );
+    *lock(&env2.devices.default_sink) = Some("alsa_output.usb".into());
+    lock(&env2.screen.secrets).push_back("valid-key\n".into());
+    // tier=free, then EOF at language
+    push_lines(&env2.screen, &["free"]);
+    assert_eq!(env2.lt("setup").await, FAILED);
+    let profiles = env2.engine().profiles().await.unwrap();
+    let devices = env2.engine().devices().await.unwrap();
+    assert!(profiles.is_empty(), "{profiles:?}");
+    assert!(devices.devices.is_empty(), "{devices:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn setup_working_key_rejected_key_and_no_network() {
+    use lt_engine::ports::EndpointKind;
+    use lt_engine::provider::{ProviderError, ProviderErrorKind};
+
+    // Working key exists: says `paid` works and does not ask for a key.
+    let env = Env::with(None, "gemini-live");
+    lock(&env.secrets.env).clear();
+    lock(&env.secrets.env).insert("GEMINI_API_KEY".into(), "good-paid".into());
+    add_endpoint(&env.devices, "out", "Headset", EndpointKind::Sink);
+    *lock(&env.devices.default_sink) = Some("out".into());
+    push_lines(&env.screen, &["ru", "", "n"]);
+    assert_eq!(env.lt("setup").await, OK);
+    let out = env.screen.out();
+    assert!(out.contains("paid") && out.contains("works"), "{out}");
+    assert!(!out.contains("aistudio.google.com"), "{out}");
+    assert!(env.config().contains("key = \"paid\""));
+
+    // Rejected key then valid key: prints rejection, repeats prompt, continues.
+    let env2 = Env::with(None, "gemini-live");
+    lock(&env2.secrets.env).clear();
+    add_endpoint(&env2.devices, "out", "Headset", EndpointKind::Sink);
+    *lock(&env2.devices.default_sink) = Some("out".into());
+    lock(&env2.screen.secrets).push_back("bad\n".into());
+    lock(&env2.screen.secrets).push_back("good-now\n".into());
+    push_lines(&env2.screen, &["", "ru", "", "n"]);
+    assert_eq!(env2.lt("setup").await, OK);
+    assert!(
+        env2.screen.err().contains("API key not valid"),
+        "{}",
+        env2.screen.err()
+    );
+    assert_eq!(env2.secrets.values(), ["good-now"]);
+
+    // No network: warns key was not checked and continues.
+    let env3 = Env::with(None, "gemini-live");
+    lock(&env3.secrets.env).clear();
+    add_endpoint(&env3.devices, "out", "Headset", EndpointKind::Sink);
+    *lock(&env3.devices.default_sink) = Some("out".into());
+    *lock(&env3.kind.verify_error) = Some(ProviderError::new(
+        ProviderErrorKind::Network,
+        "cannot connect",
+    ));
+    lock(&env3.screen.secrets).push_back("offline-key\n".into());
+    push_lines(&env3.screen, &["", "ru", "", "n"]);
+    assert_eq!(env3.lt("setup").await, OK);
+    assert!(
+        env3.screen.err().contains("not checked"),
+        "{}",
+        env3.screen.err()
+    );
+    assert!(env3.config().contains("name = \"main\""));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn setup_unknown_language_output_fallback_microphone_and_result() {
+    use lt_engine::ports::EndpointKind;
+    use lt_engine::provider::{Capabilities, Language, TargetLanguages};
+
+    // Fixed target languages to test rejection of `xx`.
+    let temp = tempfile::tempdir().unwrap();
+    let layout = Layout::new(temp.path());
+    let paths = Paths {
+        config: layout.config,
+        keys: layout.keys,
+    };
+    let kind = FakeKind::new(
+        "gemini-live",
+        Capabilities {
+            target_languages: TargetLanguages::Fixed(vec![
+                Language {
+                    code: "en".into(),
+                    name: "English".into(),
+                },
+                Language {
+                    code: "ru".into(),
+                    name: "Russian".into(),
+                },
+            ]),
+            ..full_capabilities()
+        },
+    );
+    let audio = Arc::new(FakeAudio::default());
+    let devices = Arc::new(FakeDevices::default());
+    let secrets = FakeSecrets::with_test_keys();
+    lock(&secrets.env).clear();
+    lock(&secrets.env).insert("GEMINI_API_KEY".into(), "paid-key".into());
+    let host = FaultyHost::new(&layout.runtime_dir);
+    let screen = Screen::default();
+
+    // Default output is `lt_listen` (an existing LT device); two other sinks and one mic exist.
+    add_endpoint(&devices, "sink_a", "USB Headset", EndpointKind::Sink);
+    add_endpoint(&devices, "sink_b", "Desk Speakers", EndpointKind::Sink);
+    add_endpoint(&devices, "mic_a", "USB Microphone", EndpointKind::Source);
+    let init_engine = start_engine(&host, &paths, &kind, &audio, &devices, &secrets);
+    init_engine
+        .add_device(lt_engine::config::Device {
+            id: "lt_listen".into(),
+            kind: lt_engine::config::DeviceKind::Speaker,
+            description: "LT · App sound".into(),
+            persist: true,
+            passthrough: Some("sink_a".into()),
+            original_volume: None,
+        })
+        .await
+        .unwrap();
+    *lock(&devices.default_sink) = Some("lt_listen".into());
+
+    // my language: `xx` (rejected) -> `ru`; speech: `y`; other lang: Enter (default `en`);
+    // single mic taken without asking; output: `2` ("Desk Speakers"); start: `n`.
+    push_lines(&screen, &["xx", "ru", "y", "", "2", "n"]);
+    let engine = start_engine(&host, &paths, &kind, &audio, &devices, &secrets);
+    assert_eq!(lt_with(engine, screen.clone(), "setup").await, OK);
+    assert!(
+        screen.err().contains("`xx` is not supported"),
+        "{}",
+        screen.err()
+    );
+    let out = screen.out();
+    assert!(
+        out.contains("USB Headset") && out.contains("Desk Speakers"),
+        "{out}"
+    );
+    assert!(out.contains("Translation output: Desk Speakers"), "{out}");
+    assert!(out.contains("LT · App sound"), "{out}");
+    assert!(out.contains("LT · Translated mic"), "{out}");
+    assert!(out.contains("untranslated voice"), "{out}");
+    let cfg = std::fs::read_to_string(&paths.config).unwrap();
+    assert!(cfg.contains("output = \"sink_b\""), "{cfg}");
+    assert!(cfg.contains("input = \"mic_a\""), "{cfg}");
+    assert!(cfg.contains("target_language = \"en\""), "{cfg}");
+
+    // With no microphone available when speech is requested -> exit 1.
+    let env_nomic = Env::with(None, "gemini-live");
+    lock(&env_nomic.secrets.env).clear();
+    lock(&env_nomic.secrets.env).insert("GEMINI_API_KEY".into(), "paid-key".into());
+    add_endpoint(&env_nomic.devices, "out", "Headset", EndpointKind::Sink);
+    *lock(&env_nomic.devices.default_sink) = Some("out".into());
+    push_lines(&env_nomic.screen, &["ru", "y", ""]);
+    assert_eq!(env_nomic.lt("setup").await, FAILED);
+    assert!(
+        env_nomic.screen.err().contains("no microphone"),
+        "{}",
+        env_nomic.screen.err()
+    );
+
+    // With no audio output available -> exit 1.
+    let env_noout = Env::with(None, "gemini-live");
+    lock(&env_noout.secrets.env).clear();
+    lock(&env_noout.secrets.env).insert("GEMINI_API_KEY".into(), "paid-key".into());
+    push_lines(&env_noout.screen, &["ru", ""]);
+    assert_eq!(env_noout.lt("setup").await, FAILED);
+    assert!(
+        env_noout.screen.err().contains("no audio output"),
+        "{}",
+        env_noout.screen.err()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn setup_switches_empty_key_direction_and_starts_main() {
+    use lt_engine::ports::EndpointKind;
+
+    let cfg = r#"
+[providers.gemini]
+kind = "fake"
+
+[keys.paid]
+provider = "gemini"
+tier = "paid"
+env_var = "PAID"
+
+[keys.free]
+provider = "gemini"
+tier = "free"
+env_var = "FREE"
+
+[[devices]]
+id = "video_in"
+kind = "speaker"
+description = "Video"
+
+[[profiles]]
+name = "main"
+[[profiles.directions]]
+id = "video"
+input = "video_in"
+target_language = "ru"
+key = "free"
+"#;
+    let env = Env::with(Some(cfg), FAKE);
+    lock(&env.secrets.env).clear();
+    lock(&env.secrets.env).insert("PAID".into(), "paid-val".into());
+    add_endpoint(&env.devices, "headset", "USB Headset", EndpointKind::Sink);
+    *lock(&env.devices.default_sink) = Some("headset".into());
+    let video_key = async || {
+        let main = env.engine().profiles().await.unwrap().remove(0);
+        let video = main.directions.into_iter().find(|d| d.id == "video");
+        video.unwrap().key
+    };
+
+    // Declined: `video` keeps its key.
+    push_lines(&env.screen, &["ru", "", "n", "n"]);
+    assert_eq!(env.lt("setup").await, OK);
+    assert!(lock(&env.screen.lines).is_empty());
+    assert_eq!(video_key().await, "free");
+
+    // my language=ru, speech=Enter (no), switch `video` to `paid`=Enter (default yes),
+    // start `main`=Enter (default yes).
+    push_lines(&env.screen, &["ru", "", "", ""]);
+    let task = env.spawn("setup");
+    until(|| env.screen.out().contains("running profile `main`")).await;
+    env.screen.interrupt.notify_one();
+    assert_eq!(task.await.unwrap(), OK);
+
+    assert!(lock(&env.screen.lines).is_empty());
+    let out = env.screen.out();
+    assert!(out.contains("without a key value: video"), "{out}");
+    assert_eq!(video_key().await, "paid");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_opens_setup_in_terminal_and_fails_in_script() {
+    use lt_engine::ports::EndpointKind;
+
+    // Script (not a terminal): exits 2 with "no default profile" and hint to run `lt setup`.
+    let script_env = Env::with(None, "gemini-live");
+    assert_eq!(script_env.lt("run").await, USAGE);
+    let err = script_env.screen.err();
+    assert!(
+        err.contains("no default profile") && err.contains("lt setup"),
+        "{err}"
+    );
+
+    // Interactive terminal on fresh config: opens setup, then starts `main` without asking.
+    let env = Env::with(None, "gemini-live");
+    lock(&env.secrets.env).clear();
+    add_endpoint(&env.devices, "headset", "USB Headset", EndpointKind::Sink);
+    *lock(&env.devices.default_sink) = Some("headset".into());
+    env.screen.interactive.store(true, Ordering::SeqCst);
+    lock(&env.screen.secrets).push_back("valid-key\n".into());
+    // tier=free, my language=ru, speech=Enter (no); NO start prompt!
+    push_lines(&env.screen, &["free", "ru", ""]);
+    let task = env.spawn("run");
+    until(|| env.screen.out().contains("running profile `main`")).await;
+    env.screen.interrupt.notify_one();
+    assert_eq!(task.await.unwrap(), OK);
+    assert!(lock(&env.screen.lines).is_empty());
+
+    // Disabled direction whose key has a value counts as set up: `lt run` does not open setup.
+    let disabled_cfg = r#"
+[providers.gemini]
+kind = "fake"
+
+[keys.paid]
+provider = "gemini"
+tier = "paid"
+env_var = "PAID"
+
+[[devices]]
+id = "video_in"
+kind = "speaker"
+description = "Video"
+
+[[profiles]]
+name = "video"
+[[profiles.directions]]
+id = "tv"
+enabled = false
+input = "video_in"
+target_language = "ru"
+key = "paid"
+"#;
+    let disabled_env = Env::with(Some(disabled_cfg), FAKE);
+    disabled_env
+        .screen
+        .interactive
+        .store(true, Ordering::SeqCst);
+    assert_eq!(disabled_env.lt("run").await, FAILED);
+    assert!(
+        disabled_env.screen.err().contains("no enabled directions"),
+        "{}",
+        disabled_env.screen.err()
+    );
+}
+
+/// A fresh config with a default output, two microphones and a stored key `paid`.
+fn setup_env() -> Env {
+    use lt_engine::ports::EndpointKind;
+
+    let env = Env::with(None, "gemini-live");
+    lock(&env.secrets.env).clear();
+    lock(&env.secrets.env).insert("GEMINI_API_KEY".into(), "good-paid".into());
+    add_endpoint(&env.devices, "out", "Headset", EndpointKind::Sink);
+    add_endpoint(&env.devices, "mic_a", "Built-in", EndpointKind::Source);
+    add_endpoint(
+        &env.devices,
+        "mic_b",
+        "USB Microphone",
+        EndpointKind::Source,
+    );
+    *lock(&env.devices.default_sink) = Some("out".into());
+    env
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn setup_again_with_enter_keeps_the_answers() {
+    let env = setup_env();
+    push_lines(&env.screen, &["ru", "y", "de", "2", "n"]);
+    assert_eq!(env.lt("setup").await, OK, "{}", env.screen.err());
+    let before = env.engine().profiles().await.unwrap();
+    let speak = &before[0].directions[1];
+    assert_eq!(
+        (speak.input.as_str(), speak.target_language.as_str()),
+        ("mic_b", "de")
+    );
+
+    push_lines(&env.screen, &["", "", "", "", "n"]);
+    assert_eq!(env.lt("setup").await, OK, "{}", env.screen.err());
+    assert!(lock(&env.screen.lines).is_empty());
+    assert_eq!(env.engine().profiles().await.unwrap(), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn setup_uses_a_stored_key_the_provider_did_not_judge() {
+    use lt_engine::provider::{ProviderError, ProviderErrorKind};
+
+    for kind in [
+        ProviderErrorKind::Network,
+        ProviderErrorKind::Quota,
+        ProviderErrorKind::Server,
+        ProviderErrorKind::ModelConfig,
+    ] {
+        let env = setup_env();
+        *lock(&env.kind.verify_error) = Some(ProviderError::new(kind, "no verdict"));
+        push_lines(&env.screen, &["ru", "", "n"]);
+        assert_eq!(env.lt("setup").await, OK, "{kind}: {}", env.screen.err());
+        assert!(
+            env.screen.err().contains("key `paid` was not checked"),
+            "{kind}: {}",
+            env.screen.err()
+        );
+        let profiles = env.engine().profiles().await.unwrap();
+        assert_eq!(profiles[0].directions[0].key, "paid", "{kind}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn setup_keeps_the_key_of_listen_when_its_quota_is_exhausted() {
+    let env = setup_env();
+    lock(&env.secrets.env).insert("GEMINI_API_KEY_FREE".into(), "free-value".into());
+    push_lines(&env.screen, &["ru", "", "n"]);
+    assert_eq!(env.lt("setup").await, OK);
+    assert_eq!(env.lt("profiles set main listen --key free").await, OK);
+
+    lock(&env.secrets.env).insert("GEMINI_API_KEY_FREE".into(), "exhausted".into());
+    push_lines(&env.screen, &["", "", "n"]);
+    assert_eq!(env.lt("setup").await, OK);
+    let err = env.screen.err();
+    assert!(err.contains("key `free` was not checked"), "{err}");
+    let profiles = env.engine().profiles().await.unwrap();
+    assert_eq!(profiles[0].directions[0].key, "free");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn setup_does_not_replace_a_key_waiting_for_approval() {
+    let config = CONFIG.replace(
+        "kind = \"fake\"",
+        "kind = \"fake\"\nsession_endpoint = \"wss://proxy.example/ws\"",
+    );
+    let env = Env::with(Some(&config), FAKE);
+    lock(&env.screen.secrets).push_back("new-value".into());
+    push_lines(&env.screen, &["paid"]);
+    assert_eq!(env.lt("setup").await, FAILED);
+    let err = env.screen.err();
+    assert!(err.contains("lt keys approve paid"), "{err}");
+    assert_eq!(env.secrets.values(), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn setup_never_prints_a_key_pasted_at_another_question() {
+    use lt_engine::provider::{Language, TargetLanguages};
+
+    let mut env = setup_env();
+    let mut capabilities = full_capabilities();
+    capabilities.target_languages = TargetLanguages::Fixed(vec![Language {
+        code: "ru".into(),
+        name: "Russian".into(),
+    }]);
+    env.kind = FakeKind::new("gemini-live", capabilities);
+    // The answers of a first setup piped again: the working key is not asked for any more.
+    push_lines(&env.screen, &["free", "AIza-pasted-key", "ru", "", "n"]);
+    assert_eq!(env.lt("setup").await, OK);
+    let err = env.screen.err();
+    assert!(err.contains("`free` is not supported"), "{err}");
+    assert!(
+        !err.contains("AIza") && !env.screen.out().contains("AIza"),
+        "{err}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unreadable_secret_store_is_not_a_missing_setup() {
+    let env = Env::new();
+    env.secrets.fail_get.store(true, Ordering::SeqCst);
+    env.screen.interactive.store(true, Ordering::SeqCst);
+    assert_eq!(env.lt("run").await, FAILED);
+    assert_eq!(env.lt("setup").await, FAILED);
+    assert!(
+        !env.screen.out().contains("aistudio"),
+        "{}",
+        env.screen.out()
+    );
+    let err = env.screen.err();
+    assert_eq!(err.matches("keyring is locked").count(), 2, "{err}");
 }

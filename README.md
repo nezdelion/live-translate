@@ -6,10 +6,25 @@ microphone. Supports two directions at once for calls.
 
 ## Usage
 
+Start with the guided setup:
+
+```sh
+lt setup
+```
+
+It asks for your Gemini API key (or reuses a working one), your language, and optionally
+whether to translate your own speech, creates persistent virtual devices (`LT · App sound`
+and, if needed, `LT · Translated mic`) with passthrough and profile `main`, shows what to
+pick in your player or messenger, and offers to start. Running `lt run` in a terminal before
+anything is configured opens the same setup. Run `lt setup` again whenever you change
+headphones, microphone or language.
+
 `lt` keeps its config in `~/.config/live-translate/config.toml` and key bindings in
 `~/.local/state/live-translate/keys.toml`. Key values never go to either file: they are kept
 in the system secret store (GNOME Keyring, KWallet) or read from an environment variable.
 `lt --help` and `lt <command> --help` list every option.
+
+The sections below are for fine tuning devices, keys, profiles and options directly.
 
 ### Devices
 

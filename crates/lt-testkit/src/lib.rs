@@ -100,6 +100,7 @@ pub struct FakeKind {
     pub faults: Arc<SessionFaults>,
     /// Credential values seen by `verify`.
     pub verified: Mutex<Vec<String>>,
+    pub verify_error: Mutex<Option<ProviderError>>,
     pub voice_calls: AtomicUsize,
     pub voices_fail: AtomicBool,
     pub voices_error: Mutex<Option<ProviderError>>,
@@ -129,6 +130,7 @@ impl FakeKind {
             connects: AtomicUsize::new(0),
             faults: Arc::new(SessionFaults::default()),
             verified: Mutex::new(Vec::new()),
+            verify_error: Mutex::new(None),
             voice_calls: AtomicUsize::new(0),
             voices_fail: AtomicBool::new(false),
             voices_error: Mutex::new(None),
@@ -319,6 +321,12 @@ impl ProviderKind for FakeKind {
 
     async fn verify(&self, _: &Provider, key: &Credential) -> Result<(), ProviderError> {
         lock(&self.verified).push(key.expose().to_owned());
+        if let Some(error) = lock(&self.verify_error).clone() {
+            return Err(error);
+        }
+        if key.expose() == "exhausted" {
+            return Err(ProviderError::new(ProviderErrorKind::Quota, "quota"));
+        }
         if key.expose() == "bad" {
             return Err(ProviderError::new(
                 ProviderErrorKind::InvalidKey,
@@ -922,6 +930,8 @@ pub struct FakeSecrets {
     pub stored: Mutex<HashMap<String, String>>,
     pub env: Mutex<HashMap<String, String>>,
     pub fail_delete: AtomicBool,
+    /// Reads fail, as with a locked keyring.
+    pub fail_get: AtomicBool,
     pub fallback_warning: Mutex<Option<String>>,
 }
 
@@ -943,6 +953,9 @@ impl FakeSecrets {
 
 impl SecretStore for FakeSecrets {
     fn get(&self, id: Option<&str>, env: Option<&str>) -> Result<Option<Resolved>, SecretError> {
+        if self.fail_get.load(Ordering::SeqCst) {
+            return Err(SecretError::Failed("keyring is locked".into()));
+        }
         if let Some(value) = id.and_then(|id| lock(&self.stored).get(id).cloned()) {
             return Ok(Some(Resolved {
                 value: Credential::new(value),

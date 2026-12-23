@@ -24,6 +24,7 @@ mod processes;
 mod reconnect;
 mod repeat;
 mod runs;
+mod setup;
 mod stops;
 
 use std::time::Duration;

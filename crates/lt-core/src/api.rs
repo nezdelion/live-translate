@@ -47,6 +47,31 @@ pub struct Settings {
     pub language: Option<String>,
 }
 
+// Names of the objects the setup owns.
+pub const SETUP_PROFILE: &str = "main";
+pub const SETUP_LISTEN_DEVICE: &str = "lt_listen";
+pub const SETUP_SPEAK_DEVICE: &str = "lt_speak";
+pub const SETUP_LISTEN_DIRECTION: &str = "listen";
+pub const SETUP_SPEAK_DIRECTION: &str = "speak";
+
+/// Request for the engine's one-step setup of profile `main` and its virtual devices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Setup {
+    pub key: String,
+    pub language: String,
+    pub output: String,
+    /// Translating the user's own speech; `None` sets up listening only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speech: Option<Speech>,
+}
+
+/// Speech-translation part of [`Setup`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Speech {
+    pub language: String,
+    pub microphone: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DirectionState {
@@ -314,8 +339,9 @@ pub struct KeyInfo {
     pub provider: String,
     pub tier: Tier,
     pub env_var: Option<String>,
-    /// Where the value would come from, and its length.
-    pub value: Result<(Origin, usize), String>,
+    /// Where the value would come from, and its length; `None` without a value, an error when
+    /// the secret store cannot be read.
+    pub value: Result<Option<(Origin, usize)>, String>,
     /// Usable with the provider's current endpoints.
     pub approved: bool,
     /// Warning from resolving the value (for example secret-store fallback to env).
@@ -323,6 +349,11 @@ pub struct KeyInfo {
 }
 
 impl KeyInfo {
+    /// Known to have no value, unlike a value that cannot be read now.
+    pub fn is_empty(&self) -> bool {
+        self.value == Ok(None)
+    }
+
     /// Data-use note of free keys.
     pub fn note(&self) -> Option<&'static str> {
         self.tier.note()

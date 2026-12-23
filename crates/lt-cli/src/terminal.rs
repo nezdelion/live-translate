@@ -24,9 +24,25 @@ impl Console for Terminal {
             rpassword::prompt_password(prompt)
         } else {
             let mut line = String::new();
-            io::stdin().lock().read_line(&mut line)?;
+            if io::stdin().lock().read_line(&mut line)? == 0 {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "end of input"));
+            }
             Ok(line)
         }
+    }
+
+    fn line(&mut self, prompt: &str) -> io::Result<String> {
+        eprint!("{prompt}");
+        io::stderr().flush()?;
+        let mut line = String::new();
+        if io::stdin().lock().read_line(&mut line)? == 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "end of input"));
+        }
+        Ok(line)
+    }
+
+    fn interactive(&self) -> bool {
+        io::stdin().is_terminal()
     }
 
     fn ask(&mut self, question: &str) -> io::Result<bool> {

@@ -1150,3 +1150,251 @@ async fn device_list_carries_clients_and_default_sink() {
         ["Firefox", "Zoom"]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn set_up_creates_call_and_listening_only_and_sets_last_profile() {
+    use lt_core::api::{Setup, Speech};
+    use lt_core::config::{DEFAULT_MIC_ORIGINAL_VOLUME, DEFAULT_SPEAKER_ORIGINAL_VOLUME};
+
+    // Call setup on a fresh config with key `free`.
+    let empty_cfg = r#"
+[providers.p]
+kind = "fake"
+
+[keys.free]
+provider = "p"
+tier = "free"
+env_var = "FREE"
+"#;
+    let h = Harness::new(Some(empty_cfg));
+    h.devices.foreign("headset", EndpointKind::Sink);
+    h.devices.foreign("mic", EndpointKind::Source);
+
+    let warnings = h
+        .engine
+        .set_up(Setup {
+            key: "free".into(),
+            language: "ru".into(),
+            output: "headset".into(),
+            speech: Some(Speech {
+                language: "en".into(),
+                microphone: "mic".into(),
+            }),
+        })
+        .await
+        .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    let cfg = h.config();
+    assert_eq!(cfg.language.as_deref(), Some("ru"));
+    assert_eq!(cfg.last_profile.as_deref(), Some("main"));
+    let listen_dev = cfg.device("lt_listen").expect("lt_listen");
+    assert_eq!(listen_dev.kind, DeviceKind::Speaker);
+    assert_eq!(listen_dev.description, "LT · App sound");
+    assert!(listen_dev.persist);
+    assert_eq!(listen_dev.passthrough.as_deref(), Some("headset"));
+    assert_eq!(
+        listen_dev.effective_original_volume(),
+        DEFAULT_SPEAKER_ORIGINAL_VOLUME
+    );
+    let speak_dev = cfg.device("lt_speak").expect("lt_speak");
+    assert_eq!(speak_dev.kind, DeviceKind::Mic);
+    assert_eq!(speak_dev.description, "LT · Translated mic");
+    assert!(speak_dev.persist);
+    assert_eq!(speak_dev.passthrough.as_deref(), Some("mic"));
+    assert_eq!(
+        speak_dev.effective_original_volume(),
+        DEFAULT_MIC_ORIGINAL_VOLUME
+    );
+
+    let main = cfg.profiles.iter().find(|p| p.name == "main").unwrap();
+    assert_eq!(main.directions.len(), 2);
+    let listen = &main.directions[0];
+    assert_eq!(
+        (
+            listen.id.as_str(),
+            listen.enabled,
+            listen.input.as_str(),
+            listen.target_language.as_str(),
+            listen.key.as_str(),
+            listen.output.as_deref(),
+        ),
+        ("listen", true, "lt_listen", "ru", "free", Some("headset"))
+    );
+    let speak = &main.directions[1];
+    assert_eq!(
+        (
+            speak.id.as_str(),
+            speak.enabled,
+            speak.input.as_str(),
+            speak.target_language.as_str(),
+            speak.key.as_str(),
+            speak.output.as_deref(),
+        ),
+        ("speak", true, "mic", "en", "free", Some("lt_speak"))
+    );
+
+    // Starting the last profile starts `main`.
+    h.engine.start(StartRequest::Last).await.unwrap();
+    assert_eq!(
+        h.engine.status().await.run.unwrap().profile.as_deref(),
+        Some("main")
+    );
+    h.engine.stop().await;
+
+    // Listening only on a fresh config creates no `lt_speak` and no `speak`.
+    let h2 = Harness::new(Some(empty_cfg));
+    h2.devices.foreign("headset", EndpointKind::Sink);
+    h2.engine
+        .set_up(Setup {
+            key: "free".into(),
+            language: "ru".into(),
+            output: "headset".into(),
+            speech: None,
+        })
+        .await
+        .unwrap();
+    let cfg2 = h2.config();
+    assert!(cfg2.device("lt_listen").is_some());
+    assert!(cfg2.device("lt_speak").is_none());
+    let main2 = cfg2.profiles.iter().find(|p| p.name == "main").unwrap();
+    assert_eq!(main2.directions.len(), 1);
+    assert_eq!(main2.directions[0].id, "listen");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn set_up_replaces_last_profile_keeps_other_options_and_respects_passthrough_and_foreign_run()
+{
+    use lt_core::api::{Setup, Speech};
+    use lt_core::ports::{HostServices, RunInfo};
+
+    // Start with profile `video` as last_profile.
+    let h = Harness::new(Some(CONFIG));
+    h.devices.foreign("headset", EndpointKind::Sink);
+    h.devices.foreign("speakers", EndpointKind::Sink);
+    h.devices.foreign("mic", EndpointKind::Source);
+    h.devices.foreign("mic2", EndpointKind::Source);
+    h.engine
+        .start(StartRequest::Profile("video".into()))
+        .await
+        .unwrap();
+    h.engine.stop().await;
+    // The last profile is saved in the background.
+    until(|| h.config().last_profile.as_deref() == Some("video")).await;
+    let video = h.config().profiles[0].clone();
+    assert_eq!(video.name, "video");
+
+    // Run setup with speech -> last_profile becomes `main`, `video` untouched.
+    h.engine
+        .set_up(Setup {
+            key: "paid".into(),
+            language: "ru".into(),
+            output: "headset".into(),
+            speech: Some(Speech {
+                language: "en".into(),
+                microphone: "mic".into(),
+            }),
+        })
+        .await
+        .unwrap();
+    assert_eq!(h.config().last_profile.as_deref(), Some("main"));
+    h.engine.start(StartRequest::Last).await.unwrap();
+    assert_eq!(
+        h.engine.status().await.run.unwrap().profile.as_deref(),
+        Some("main")
+    );
+    h.engine.stop().await;
+
+    // Customize `listen` speed, add user direction `tv`, and turn off `lt_speak` passthrough.
+    let mut main = h
+        .engine
+        .profiles()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|p| p.name == "main")
+        .unwrap();
+    main.directions[0].playback_speed = 1.2;
+    main.directions
+        .push(Direction::new("tv", "video_in", "fr", "free"));
+    h.engine.update_profile(main).await.unwrap();
+    h.engine.remove_passthrough("lt_speak").await.unwrap();
+
+    // Repeat setup with new language, new output, new mic:
+    // - `listen` gets `de` and `speakers`, keeps speed 1.2
+    // - `tv` and profile `video` stay unchanged
+    // - `lt_listen` passthrough updates to `speakers` (it was on)
+    // - `lt_speak` passthrough stays off
+    h.engine
+        .set_up(Setup {
+            key: "paid".into(),
+            language: "de".into(),
+            output: "speakers".into(),
+            speech: Some(Speech {
+                language: "es".into(),
+                microphone: "mic2".into(),
+            }),
+        })
+        .await
+        .unwrap();
+    let cfg = h.config();
+    assert_eq!(cfg.language.as_deref(), Some("de"));
+    assert_eq!(
+        cfg.device("lt_listen").unwrap().passthrough.as_deref(),
+        Some("speakers")
+    );
+    assert_eq!(cfg.device("lt_speak").unwrap().passthrough, None);
+    let main = cfg.profiles.iter().find(|p| p.name == "main").unwrap();
+    let listen = main.directions.iter().find(|d| d.id == "listen").unwrap();
+    assert_eq!(listen.target_language, "de");
+    assert_eq!(listen.output.as_deref(), Some("speakers"));
+    assert!((listen.playback_speed - 1.2).abs() < f64::EPSILON);
+    let speak = main.directions.iter().find(|d| d.id == "speak").unwrap();
+    assert_eq!(speak.input, "mic2");
+    assert_eq!(speak.target_language, "es");
+    assert!(speak.enabled);
+    let tv = main.directions.iter().find(|d| d.id == "tv").unwrap();
+    assert_eq!(tv, &Direction::new("tv", "video_in", "fr", "free"));
+    assert!(cfg.profiles.contains(&video));
+
+    // Repeat without speech -> `speak` is disabled, not removed, and `lt_speak` still exists.
+    h.engine
+        .set_up(Setup {
+            key: "paid".into(),
+            language: "de".into(),
+            output: "speakers".into(),
+            speech: None,
+        })
+        .await
+        .unwrap();
+    let cfg = h.config();
+    assert!(cfg.device("lt_speak").is_some());
+    let main = cfg.profiles.iter().find(|p| p.name == "main").unwrap();
+    let speak = main.directions.iter().find(|d| d.id == "speak").unwrap();
+    assert!(!speak.enabled);
+
+    // When `main` runs in another process, `set_up` fails with RunElsewhere.
+    let _lease = h
+        .host
+        .acquire_run_lease(&RunInfo {
+            pid: std::process::id() + 1,
+            run_id: 7,
+            profile: Some("main".into()),
+            endpoints: vec!["lt_listen".into()],
+            keys: vec!["paid".into()],
+            providers: vec!["p".into()],
+        })
+        .unwrap();
+    let err = h
+        .engine
+        .set_up(Setup {
+            key: "paid".into(),
+            language: "de".into(),
+            output: "speakers".into(),
+            speech: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ApiError::RunElsewhere(_)), "{err:?}");
+}

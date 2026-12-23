@@ -2,6 +2,7 @@
 
 mod edit;
 mod run;
+mod setup;
 mod show;
 mod terminal;
 
@@ -31,6 +32,10 @@ pub trait Console: Send {
     fn err(&mut self, text: &str);
     /// A secret from a hidden prompt on a terminal, else one line of stdin.
     fn secret(&mut self, prompt: &str) -> io::Result<String>;
+    /// One line from stdin after printing `prompt`; returns `UnexpectedEof` at end of input.
+    fn line(&mut self, prompt: &str) -> io::Result<String>;
+    /// Whether stdin is an interactive terminal.
+    fn interactive(&self) -> bool;
     /// A yes/no answer.
     fn ask(&mut self, question: &str) -> io::Result<bool>;
     /// Opens `path` in the user's editor and waits until it closes.
@@ -52,6 +57,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Guided setup of devices, key and profile `main`.
+    Setup,
     /// Virtual sinks and microphones.
     #[command(subcommand)]
     Devices(DevicesCommand),
@@ -61,7 +68,7 @@ enum Command {
     /// Named API keys; values go to the system secret store, never on the command line.
     #[command(subcommand)]
     Keys(KeysCommand),
-    /// Saved translation profiles (create them with `lt profiles add`).
+    /// Saved translation profiles (create one with `lt setup`).
     #[command(subcommand)]
     Profiles(ProfilesCommand),
     /// The config file.
@@ -313,7 +320,7 @@ fn fail(console: &mut dyn Console, error: &ApiError) -> u8 {
         ApiError::RunElsewhere(_) => RUN_ELSEWHERE,
         ApiError::NoDefaultProfile { profiles } => {
             if profiles.is_empty() {
-                console.err("no profiles yet; create one with `lt profiles add`");
+                console.err("no profiles yet; create one with `lt setup`");
             } else {
                 console.err(&format!("profiles: {}", profiles.join(", ")));
             }
@@ -385,6 +392,7 @@ pub async fn run(
         }
     };
     match cli.command {
+        Command::Setup => setup::run(&engine, console, false).await,
         Command::Devices(command) => devices(&engine, console, command).await,
         Command::Providers(command) => providers(&engine, console, command).await,
         Command::Keys(command) => keys(&engine, console, command).await,
@@ -690,7 +698,7 @@ async fn profiles(
     match command {
         ProfilesCommand::List => match engine.profiles().await {
             Ok(list) if list.is_empty() => {
-                console.out("no profiles yet; create one with `lt profiles add`");
+                console.out("no profiles yet; create one with `lt setup`");
                 OK
             }
             Ok(list) => {

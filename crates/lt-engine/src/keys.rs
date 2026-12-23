@@ -388,8 +388,8 @@ pub(crate) fn list(ctx: &Ctx) -> Result<Vec<KeyInfo>, ApiError> {
                 .binding(&key.provider, name)
                 .and_then(|b| b.secret_id.as_deref());
             let (value, warning) = match ctx.secrets.get(secret_id, key.env_var.as_deref()) {
-                Ok(Some(r)) => (Ok((r.origin, r.value.expose().len())), r.warning),
-                Ok(None) => (Err("no value".to_owned()), None),
+                Ok(Some(r)) => (Ok(Some((r.origin, r.value.expose().len()))), r.warning),
+                Ok(None) => (Ok(None), None),
                 Err(e) => (Err(e.to_string()), None),
             };
             KeyInfo {

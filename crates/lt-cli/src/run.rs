@@ -78,11 +78,40 @@ async fn finish(
     code
 }
 
+async fn needs_setup(engine: &EngineHandle) -> bool {
+    let Ok(profiles) = engine.profiles().await else {
+        return false;
+    };
+    let Ok(keys) = engine.keys().await else {
+        return false;
+    };
+    let has_value = |name: &str| keys.iter().any(|k| k.name == name && !k.is_empty());
+    !profiles
+        .iter()
+        .flat_map(|p| &p.directions)
+        .any(|d| has_value(&d.key))
+}
+
 pub async fn run(engine: &EngineHandle, console: &mut dyn Console, args: RunArgs) -> u8 {
+    if args.profile.is_none()
+        && args.input.is_none()
+        && console.interactive()
+        && needs_setup(engine).await
+    {
+        return crate::setup::run(engine, console, true).await;
+    }
     let req = match request(engine, args).await {
         Ok(req) => req,
         Err(e) => return fail(console, &e),
     };
+    run_request(engine, console, req).await
+}
+
+pub async fn run_request(
+    engine: &EngineHandle,
+    console: &mut dyn Console,
+    req: StartRequest,
+) -> u8 {
     let _ = engine.restore_passthrough().await;
     let mut events = engine.subscribe();
     let mut interrupted = console.interrupted();

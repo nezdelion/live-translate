@@ -21,9 +21,11 @@ pub use store::Paths;
 
 use lt_core::api::{
     AddKey, ApiError, Delivery, DeviceList, Draft, Event, EventKind, KeyInfo, KeyReport,
-    ProviderInfo, RunEnd, RunId, Settings, ShutdownReport, StartRequest, Status,
+    ProviderInfo, RunEnd, RunId, SETUP_LISTEN_DEVICE, SETUP_LISTEN_DIRECTION, SETUP_PROFILE,
+    SETUP_SPEAK_DEVICE, SETUP_SPEAK_DIRECTION, Settings, Setup, ShutdownReport, StartRequest,
+    Status,
 };
-use lt_core::config::{Config, Device, Profile};
+use lt_core::config::{Config, Device, DeviceKind, Direction, Profile};
 use lt_core::ports::{
     AudioBackend, DeviceBackend, HostServices, PassthroughControl, SecretStore, SpeechOutputFactory,
 };
@@ -253,6 +255,134 @@ fn mutate(
     tx.save(&before, &after)?;
     ctx.notify_changed(after, None, Vec::new());
     Ok(())
+}
+
+const SETUP_LISTEN_DESCRIPTION: &str = "LT · App sound";
+const SETUP_SPEAK_DESCRIPTION: &str = "LT · Translated mic";
+
+fn set_up_device(
+    ctx: &Ctx,
+    id: &str,
+    kind: DeviceKind,
+    description: &str,
+    target: &str,
+    warnings: &mut Vec<String>,
+) -> Result<(), ApiError> {
+    let existing = ctx.store.config()?.device(id).cloned();
+    match existing {
+        None => devices::add(
+            ctx,
+            &Device {
+                id: id.to_owned(),
+                kind,
+                description: description.to_owned(),
+                persist: true,
+                passthrough: Some(target.to_owned()),
+                original_volume: None,
+            },
+        ),
+        Some(dev) if dev.passthrough.is_some() => {
+            warnings.extend(devices::edit_passthrough(
+                ctx,
+                id,
+                devices::PassthroughEdit::Set {
+                    target: Some(target),
+                    original_volume: None,
+                },
+            )?);
+            Ok(())
+        }
+        Some(_) => Ok(()),
+    }
+}
+
+fn upsert_direction(
+    profile: &mut Profile,
+    id: &str,
+    input: &str,
+    target_language: &str,
+    key: &str,
+    output: &str,
+) {
+    if let Some(dir) = profile.directions.iter_mut().find(|d| d.id == id) {
+        input.clone_into(&mut dir.input);
+        target_language.clone_into(&mut dir.target_language);
+        key.clone_into(&mut dir.key);
+        dir.output = Some(output.to_owned());
+        dir.enabled = true;
+    } else {
+        let mut dir = Direction::new(id, input, target_language, key);
+        dir.output = Some(output.to_owned());
+        profile.directions.push(dir);
+    }
+}
+
+fn set_up(ctx: &Ctx, setup: &Setup) -> Result<Vec<String>, ApiError> {
+    // Refuse before touching devices; saving the profile is guarded anyway.
+    {
+        let tx = ctx.store.begin()?;
+        if let Some(run) = tx.other_run()
+            && run.profile.as_deref() == Some(SETUP_PROFILE)
+        {
+            return Err(ApiError::RunElsewhere(run.clone()));
+        }
+    }
+    let mut warnings = Vec::new();
+    set_up_device(
+        ctx,
+        SETUP_LISTEN_DEVICE,
+        DeviceKind::Speaker,
+        SETUP_LISTEN_DESCRIPTION,
+        &setup.output,
+        &mut warnings,
+    )?;
+    if let Some(speech) = &setup.speech {
+        set_up_device(
+            ctx,
+            SETUP_SPEAK_DEVICE,
+            DeviceKind::Mic,
+            SETUP_SPEAK_DESCRIPTION,
+            &speech.microphone,
+            &mut warnings,
+        )?;
+    }
+    mutate(ctx, |c| {
+        c.language = Some(setup.language.clone());
+        c.last_profile = Some(SETUP_PROFILE.to_owned());
+        if !c.profiles.iter().any(|p| p.name == SETUP_PROFILE) {
+            c.profiles.push(Profile {
+                name: SETUP_PROFILE.to_owned(),
+                directions: Vec::new(),
+            });
+        }
+        let profile = profile_mut(c, SETUP_PROFILE)?;
+        upsert_direction(
+            profile,
+            SETUP_LISTEN_DIRECTION,
+            SETUP_LISTEN_DEVICE,
+            &setup.language,
+            &setup.key,
+            &setup.output,
+        );
+        if let Some(speech) = &setup.speech {
+            upsert_direction(
+                profile,
+                SETUP_SPEAK_DIRECTION,
+                &speech.microphone,
+                &speech.language,
+                &setup.key,
+                SETUP_SPEAK_DEVICE,
+            );
+        } else if let Some(speak) = profile
+            .directions
+            .iter_mut()
+            .find(|d| d.id == SETUP_SPEAK_DIRECTION)
+        {
+            speak.enabled = false;
+        }
+        Ok(())
+    })?;
+    Ok(warnings)
 }
 
 fn profile_mut<'c>(config: &'c mut Config, name: &str) -> Result<&'c mut Profile, ApiError> {
@@ -607,6 +737,11 @@ impl EngineHandle {
             })
         })
         .await
+    }
+
+    /// Creates or updates the standard virtual devices and profile `main`, returning warnings.
+    pub async fn set_up(&self, setup: Setup) -> Result<Vec<String>, ApiError> {
+        self.op(move |ctx| set_up(ctx, &setup)).await
     }
 
     // ------------------------------------------------------------ drafts
