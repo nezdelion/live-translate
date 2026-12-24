@@ -1,0 +1,349 @@
+// Standard widgets that always show what the app says: a choice of the user is reported and
+// shown once the app has taken it.
+
+import { Button, CheckBox, ComboBox, LineEdit, Palette, RadioGroup, ScrollView, Slider, Switch } from "std-widgets.slint";
+import { AppState, Options, Page, Sign, T, Tone } from "model.slint";
+
+export component Muted inherits Text {
+    color: Palette.foreground.with-alpha(0.7);
+    wrap: word-wrap;
+}
+
+/// The title of a page.
+export component Title inherits Text {
+    font-size: 20px;
+    font-weight: 700;
+    wrap: word-wrap;
+}
+
+export component Heading inherits Text {
+    font-size: 15px;
+    font-weight: 700;
+    wrap: word-wrap;
+}
+
+export component Card inherits Rectangle {
+    background: Palette.alternate-background;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Palette.foreground.with-alpha(0.15);
+}
+
+export global Tones {
+    property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    public pure function color(tone: Tone) -> color {
+        if tone == Tone.good { return dark ? #5fd38a : #14783a; }
+        if tone == Tone.busy { return dark ? #f0c060 : #8a5a00; }
+        if tone == Tone.bad { return dark ? #ff9a8c : #b3261e; }
+        return Palette.foreground.with-alpha(0.7);
+    }
+}
+
+export component Dot inherits Rectangle {
+    in property <Tone> tone;
+    width: 10px;
+    height: 10px;
+    border-radius: 5px;
+    background: Tones.color(root.tone);
+}
+
+/// The state of a row: a dot or an icon that says `text` when pointed at or read aloud. In
+/// trouble the words are on the row, so the dot is silent.
+export component StateSign inherits Rectangle {
+    in property <Sign> sign;
+    in property <Tone> tone;
+    in property <string> text;
+    property <bool> dot: root.sign == Sign.dot || root.sign == Sign.trouble;
+    width: 18px;
+    height: 18px;
+    if root.dot: Dot { tone: root.tone; }
+    if !root.dot: Image {
+        width: 100%;
+        height: 100%;
+        source: root.sign == Sign.translating ? @image-url("../icons/translating.svg")
+            : root.sign == Sign.waiting ? @image-url("../icons/waiting.svg")
+            : @image-url("../icons/no-app.svg");
+        colorize: Tones.color(root.tone);
+    }
+    if root.sign != Sign.trouble: Rectangle {
+        accessible-role: image;
+        accessible-label: root.text;
+        Tooltip { text: @markdown("\{root.text}"); }
+    }
+}
+
+/// A failure in plain words, with what the engine said below.
+export component Failure inherits VerticalLayout {
+    in property <string> text;
+    in property <string> detail;
+    spacing: 2px;
+    if root.text != "": Text {
+        text: root.text;
+        color: Tones.color(Tone.bad);
+        wrap: word-wrap;
+    }
+    if root.detail != "": Muted {
+        text: root.detail;
+        font-size: 11px;
+    }
+}
+
+export component Banner inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in property <string> action;
+    in property <bool> can-hide;
+    callback act();
+    callback hide();
+    background: Tones.color(Tone.bad).with-alpha(0.12);
+    border-radius: 8px;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Failure { text: root.title; detail: root.detail; }
+        }
+        if root.action != "": VerticalLayout {
+            alignment: center;
+            Button { text: root.action; clicked => { root.act(); } }
+        }
+        if root.can-hide: VerticalLayout {
+            alignment: center;
+            Button { text: T.t("hide"); clicked => { root.hide(); } }
+        }
+    }
+}
+
+/// Content that scrolls and ends where the rest of the page does: the scroll bar takes the
+/// padding of the page.
+export component Scroll inherits Rectangle {
+    in property <length> spacing: 10px;
+    property <length> bar: 14px;
+    vertical-stretch: 1;
+    ScrollView {
+        x: 0;
+        width: parent.width + root.bar;
+        height: parent.height;
+        VerticalLayout {
+            alignment: start;
+            spacing: root.spacing;
+            padding-right: root.bar;
+            @children
+        }
+    }
+}
+
+/// The top of a page with the way back to the main one.
+export component PageTitle inherits HorizontalLayout {
+    in property <string> title;
+    spacing: 12px;
+    Button {
+        text: T.t("back");
+        clicked => { AppState.open(Page.main); }
+    }
+    Title {
+        horizontal-stretch: 1;
+        text: root.title;
+        vertical-alignment: center;
+    }
+}
+
+export component Choice inherits VerticalLayout {
+    in property <string> label;
+    in property <Options> options;
+    in property <bool> enabled: true;
+    callback picked(index: int);
+
+    combo := ComboBox {
+        // The standard one would not let a list be narrower than 160px.
+        min-width: 100px;
+        accessible-label: root.label;
+        enabled: root.enabled;
+        model: root.options.names;
+        selected => {
+            root.picked(self.current-index);
+            root.follow();
+        }
+    }
+    function follow() {
+        combo.current-index = root.options.index;
+        // Otherwise the box looks up the value it had and goes back to it.
+        combo.current-value = root.options.names[root.options.index];
+    }
+    init => { root.follow(); }
+    changed options => { root.follow(); }
+}
+
+/// A label and what it names, in columns that are the same in every line.
+export component Line inherits HorizontalLayout {
+    in property <string> label;
+    spacing: 8px;
+    Text {
+        width: 230px;
+        text: root.label;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+    @children
+}
+
+/// A choice with its label before it.
+export component Field inherits Line {
+    in property <Options> options;
+    in property <bool> enabled: true;
+    callback picked(index: int);
+    Choice {
+        label: root.label;
+        options: root.options;
+        enabled: root.enabled;
+        picked(i) => { root.picked(i); }
+    }
+}
+
+export component Toggle inherits HorizontalLayout {
+    in property <string> label;
+    in property <bool> checked;
+    callback toggled(on: bool);
+    alignment: start;
+    toggle := Switch {
+        accessible-label: root.label;
+        toggled => {
+            root.toggled(self.checked);
+            self.checked = root.checked;
+        }
+    }
+    init => { toggle.checked = root.checked; }
+    changed checked => { toggle.checked = root.checked; }
+}
+
+/// A check box whose text may take several lines.
+export component Check inherits HorizontalLayout {
+    in property <string> text;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(on: bool);
+    spacing: 8px;
+    VerticalLayout {
+        alignment: start;
+        box := CheckBox {
+            accessible-label: root.text;
+            enabled: root.enabled;
+            toggled => {
+                root.toggled(self.checked);
+                self.checked = root.checked;
+            }
+        }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        clicked => { root.toggled(!root.checked); }
+        VerticalLayout {
+            alignment: center;
+            Text { text: root.text; wrap: word-wrap; accessible-role: none; }
+        }
+    }
+    init => { box.checked = root.checked; }
+    changed checked => { box.checked = root.checked; }
+}
+
+/// Reports a value when the user lets go of the slider, and shows the saved one again once
+/// that is `saving` no more.
+export component Volume inherits HorizontalLayout {
+    in property <string> label;
+    in property <float> value;
+    in property <bool> saving;
+    property <bool> moving;
+    callback released(value: float);
+    spacing: 8px;
+    slider := Slider {
+        accessible-label: root.label;
+        minimum: 0;
+        maximum: 100;
+        step: 5;
+        changed(v) => { root.moving = true; }
+        released(v) => {
+            root.moving = false;
+            root.released(v);
+        }
+    }
+    Text {
+        text: round(slider.value) + "%";
+        vertical-alignment: center;
+        horizontal-alignment: right;
+        width: 40px;
+    }
+    function follow() {
+        if !root.moving && !root.saving { slider.value = root.value; }
+    }
+    init => { root.follow(); }
+    changed value => { root.follow(); }
+    changed saving => { root.follow(); }
+}
+
+/// A hidden field for a key, emptied once the key is sent.
+export component KeyField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> button;
+    /// Where the key is sent, unless that is the usual address.
+    in property <string> goes-to;
+    /// Whether the key can be taken now; until then it stays in the field.
+    in property <bool> ready: true;
+    callback sent(value: string);
+    spacing: 6px;
+    function send() {
+        if root.ready && field.text != "" {
+            root.sent(field.text);
+            field.text = "";
+        }
+    }
+    if root.goes-to != "": Text { text: root.goes-to; wrap: word-wrap; }
+    HorizontalLayout {
+        spacing: 8px;
+        // For a screen reader instead of the field, whose value every program could read.
+        VerticalLayout {
+            accessible-role: text-input;
+            accessible-label: root.label;
+            accessible-action-set-value(value) => { field.text = value; }
+            field := LineEdit {
+                accessible-role: none;
+                placeholder-text: root.label;
+                input-type: InputType.password;
+                accepted => { root.send(); }
+            }
+        }
+        Button {
+            text: root.button;
+            enabled: root.ready && field.text != "";
+            clicked => { root.send(); }
+        }
+    }
+}
+
+/// A choice between two.
+export component Either inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> first;
+    in property <string> second;
+    /// Whether the second one is chosen; the binding gives the one chosen at first.
+    in-out property <bool> is-second;
+    callback changed-to-second(yes: bool);
+    alignment: start;
+    RadioGroup {
+        accessible-label: root.label;
+        orientation: horizontal;
+        RadioButton { text: root.first; checked: !root.is-second; }
+        RadioButton {
+            text: root.second;
+            checked: root.is-second;
+            toggled => {
+                root.is-second = self.checked;
+                root.changed-to-second(self.checked);
+            }
+        }
+    }
+}

@@ -1,0 +1,164 @@
+import { Button, LineEdit } from "std-widgets.slint";
+import { KeyView, SettingsState, T } from "model.slint";
+import { Card, Check, Either, Failure, Heading, KeyField, Muted, PageTitle, Scroll, Tones } from "widgets.slint";
+
+component Section inherits Card {
+    in property <string> title;
+    VerticalLayout {
+        padding: 10px;
+        spacing: 6px;
+        Heading { text: root.title; }
+        @children
+    }
+}
+
+component KeyRow inherits VerticalLayout {
+    in property <KeyView> key;
+    spacing: 6px;
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: root.key.name;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        // Never cut, unlike the name: it may say what is wrong.
+        Muted {
+            text: root.key.status;
+            vertical-alignment: center;
+            wrap: no-wrap;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Button {
+            text: T.t("check");
+            accessible-label: root.key.check-label;
+            enabled: !root.key.busy;
+            clicked => { SettingsState.check-key(root.key.name); }
+        }
+        Button {
+            text: root.key.replacing ? T.t("cancel") : T.t("replace");
+            accessible-label: root.key.replace-label;
+            enabled: !root.key.busy;
+            clicked => { SettingsState.expand-key(root.key.name); }
+        }
+        Button {
+            text: T.t("remove");
+            accessible-label: root.key.remove-label;
+            enabled: !root.key.busy;
+            clicked => { SettingsState.remove-key(root.key.name); }
+        }
+    }
+    if root.key.result != "": Text {
+        text: root.key.result;
+        color: Tones.color(root.key.tone);
+        wrap: word-wrap;
+    }
+    if root.key.detail != "": Muted { text: root.key.detail; }
+    if root.key.can-allow: HorizontalLayout {
+        alignment: start;
+        Button {
+            text: T.t("allow");
+            clicked => { SettingsState.allow-key(root.key.name); }
+        }
+    }
+    if root.key.replacing: KeyField {
+        label: T.t("paste_key");
+        button: T.t("save_key");
+        goes-to: root.key.goes-to;
+        ready: !root.key.busy;
+        sent(value) => { SettingsState.replace-key(root.key.name, value); }
+    }
+}
+
+component NewKey inherits VerticalLayout {
+    spacing: 6px;
+    Heading { text: T.t("new_key"); }
+    HorizontalLayout {
+        spacing: 16px;
+        name := LineEdit {
+            accessible-label: T.t("key_name");
+            placeholder-text: T.t("key_name");
+            edited(text) => { SettingsState.edit-key-name(text); }
+        }
+        kind := Either {
+            first: T.t("free");
+            second: T.t("paid");
+        }
+    }
+    KeyField {
+        label: T.t("paste_key");
+        button: T.t("add_key");
+        goes-to: SettingsState.goes-to;
+        ready: SettingsState.can-add-key;
+        sent(value) => {
+            SettingsState.add-key(kind.is-second, value);
+            name.text = "";
+        }
+    }
+    Muted { text: T.t("free_note"); }
+    if SettingsState.key-error != "": Failure {
+        text: SettingsState.key-error;
+        detail: SettingsState.key-detail;
+    }
+}
+
+export component SettingsPage inherits VerticalLayout {
+    padding: 16px;
+    spacing: 10px;
+    PageTitle { title: T.t("settings"); }
+    Scroll {
+        spacing: 8px;
+        Section {
+            title: T.t("keys");
+            for key in SettingsState.keys: KeyRow { key: key; }
+            NewKey { }
+        }
+        Section {
+            title: T.t("profiles");
+            for profile in SettingsState.profiles: HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: profile.name;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Button {
+                    text: profile.deleting ? T.t("deleting") : T.t("delete");
+                    accessible-label: profile.delete-label;
+                    enabled: !profile.deleting;
+                    clicked => { SettingsState.delete-profile(profile.name); }
+                }
+            }
+            if SettingsState.profile-error != "": Failure {
+                text: SettingsState.profile-error;
+                detail: SettingsState.profile-detail;
+            }
+            HorizontalLayout {
+                alignment: start;
+                Button {
+                    text: T.t("another_profile");
+                    clicked => { SettingsState.set-up-another(); }
+                }
+            }
+        }
+        Section {
+            title: T.t("at_start");
+            Check {
+                text: T.t("launch_at_login");
+                checked: SettingsState.launch-at-login;
+                toggled(on) => { SettingsState.set-launch-at-login(on); }
+            }
+            Check {
+                text: T.t("start_last");
+                checked: SettingsState.start-last;
+                toggled(on) => { SettingsState.set-start-last(on); }
+            }
+            if SettingsState.start-error != "": Failure {
+                text: SettingsState.start-error;
+                detail: SettingsState.start-detail;
+            }
+        }
+    }
+}

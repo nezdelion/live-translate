@@ -825,6 +825,10 @@ async fn restore_passthrough_fresh_install_unreadable_lease_and_lock_race() {
     );
     drop(lock_file);
 
+    // A failure is told.
+    h.devices.fail_set_volume_once.store(true, Ordering::SeqCst);
+    assert!(h.engine.restore_passthrough().await.is_err());
+
     // Race: restore paused after lease check while another engine starts a run; start waits.
     let (entered, release) = h.devices.gate_set_volume();
     let restore_engine = h.engine.clone();

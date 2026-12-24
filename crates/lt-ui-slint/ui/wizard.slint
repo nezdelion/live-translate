@@ -1,0 +1,204 @@
+import { Button, LineEdit } from "std-widgets.slint";
+import { LanguageField } from "language.slint";
+import { T, Tone, WizardState, WizardStep } from "model.slint";
+import { Card, Check, Choice, Dot, Either, Failure, Field, Heading, KeyField, Muted, Scroll, Title } from "widgets.slint";
+
+component Step inherits VerticalLayout {
+    in property <string> title;
+    in property <string> hint;
+    alignment: start;
+    spacing: 10px;
+    Title { text: root.title; }
+    if root.hint != "": Muted { text: root.hint; }
+    @children
+}
+
+component Search inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> detail;
+    spacing: 8px;
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        Failure { text: root.text; detail: root.detail; }
+    }
+    VerticalLayout {
+        alignment: center;
+        Button {
+            text: WizardState.searching ? T.t("searching") : T.t("search_again");
+            enabled: !WizardState.searching;
+            clicked => { WizardState.search(); }
+        }
+    }
+}
+
+component NameStep inherits Step {
+    title: T.t("step_name");
+    hint: T.t("step_name_hint");
+    LineEdit {
+        accessible-label: T.t("step_name");
+        text: WizardState.profile;
+        edited(name) => { WizardState.edit-name(name); }
+        accepted => { WizardState.next-step(); }
+    }
+    if WizardState.name-taken: Failure { text: T.t("name_taken"); }
+}
+
+component KeyStep inherits Step {
+    title: T.t("step_key");
+    hint: T.t("step_key_hint");
+    Card {
+        VerticalLayout {
+            padding: 10px;
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    padding-top: 4px;
+                    alignment: start;
+                    Dot { tone: WizardState.key-tone; }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: WizardState.key-text;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+                if WizardState.key-kind != "": Muted { text: WizardState.key-kind; wrap: no-wrap; }
+            }
+            if WizardState.key-detail != "": Text { text: WizardState.key-detail; wrap: word-wrap; }
+            if WizardState.can-allow: HorizontalLayout {
+                alignment: start;
+                Button { text: T.t("allow"); clicked => { WizardState.allow-key(); } }
+            }
+        }
+    }
+    if WizardState.offers-keys: Field {
+        label: T.t("saved_key");
+        options: WizardState.keys;
+        enabled: !WizardState.key-busy;
+        picked(i) => { WizardState.pick-key(i); }
+    }
+    HorizontalLayout {
+        alignment: space-between;
+        Heading { text: T.t("new_key"); vertical-alignment: center; }
+        Button {
+            text: T.t("get_key");
+            clicked => { Platform.open-url("https://aistudio.google.com/apikey"); }
+        }
+    }
+    kind := Either {
+        first: T.t("free");
+        second: T.t("paid");
+    }
+    KeyField {
+        label: T.t("paste_key");
+        button: T.t("save_key");
+        goes-to: WizardState.goes-to;
+        ready: !WizardState.key-busy;
+        sent(value) => { WizardState.paste-key(kind.is-second, value); }
+    }
+    Muted { text: T.t("free_note"); }
+}
+
+component LanguagesStep inherits Step {
+    title: T.t("step_languages");
+    LanguageField {
+        label: T.t("my_language");
+        options: WizardState.my-language;
+        picked(i) => { WizardState.pick-my-language(i); }
+    }
+    Check {
+        text: T.t("translate_speech");
+        checked: WizardState.speech;
+        toggled(on) => { WizardState.set-speech(on); }
+    }
+    if WizardState.speech: LanguageField {
+        label: T.t("their_language");
+        options: WizardState.their-language;
+        picked(i) => { WizardState.pick-their-language(i); }
+    }
+    if WizardState.speech && WizardState.has-microphones: Field {
+        label: T.t("microphone");
+        options: WizardState.microphone;
+        picked(i) => { WizardState.pick-microphone(i); }
+    }
+    if WizardState.speech && !WizardState.has-microphones: Search {
+        text: T.t("no_microphone");
+    }
+}
+
+component OutputStep inherits Step {
+    title: T.t("step_output");
+    if WizardState.output-problem == "": Field {
+        label: T.t("output");
+        options: WizardState.output;
+        enabled: !WizardState.saving;
+        picked(i) => { WizardState.pick-output(i); }
+    }
+    if WizardState.output-problem != "": Search {
+        text: WizardState.output-problem;
+        detail: WizardState.output-detail;
+    }
+    if WizardState.asks-fallback: Check {
+        text: T.t("voice_fallback");
+        checked: WizardState.fallback;
+        enabled: !WizardState.saving;
+        toggled(on) => { WizardState.set-fallback(on); }
+    }
+    if WizardState.stops-run: Text { text: T.t("setup_stops_run"); wrap: word-wrap; }
+}
+
+component FinishStep inherits Step {
+    title: T.t("step_finish");
+    for step in WizardState.finish: Card {
+        VerticalLayout {
+            padding: 10px;
+            Text { text: step; font-size: 15px; wrap: word-wrap; }
+        }
+    }
+    Text { text: T.t("headphones"); wrap: word-wrap; }
+    if WizardState.warnings != "": Muted { text: WizardState.warnings; }
+}
+
+export component WizardPage inherits VerticalLayout {
+    padding: 16px;
+    spacing: 10px;
+    Muted { text: T.t("setup_title"); }
+    Scroll {
+        if WizardState.step == WizardStep.name: NameStep { }
+        if WizardState.step == WizardStep.key: KeyStep { }
+        if WizardState.step == WizardStep.languages: LanguagesStep { }
+        if WizardState.step == WizardStep.output: OutputStep { }
+        if WizardState.step == WizardStep.finish: FinishStep { }
+    }
+    if WizardState.error != "": Failure {
+        text: WizardState.error;
+        detail: WizardState.error-detail;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Button {
+            text: T.t("close");
+            enabled: !WizardState.saving;
+            clicked => { WizardState.close(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if WizardState.can-go-back: Button {
+            text: T.t("back");
+            enabled: !WizardState.saving;
+            clicked => { WizardState.back(); }
+        }
+        if WizardState.step != WizardStep.finish: Button {
+            text: WizardState.next;
+            primary: true;
+            enabled: WizardState.can-continue;
+            clicked => { WizardState.next-step(); }
+        }
+        if WizardState.step == WizardStep.finish: Button {
+            text: T.t("start_translation");
+            primary: true;
+            clicked => { WizardState.start(); }
+        }
+    }
+}

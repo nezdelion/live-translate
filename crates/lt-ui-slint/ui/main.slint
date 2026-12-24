@@ -1,0 +1,73 @@
+import { Button, Palette } from "std-widgets.slint";
+import { AppState, MainState, Page, T, Tone } from "model.slint";
+import { Banner, Choice, Muted, Scroll, Title, Tones } from "widgets.slint";
+import { RowCard } from "row.slint";
+
+export component MainPage inherits VerticalLayout {
+    padding: 16px;
+    spacing: 8px;
+
+    HorizontalLayout {
+        spacing: 8px;
+        Title {
+            horizontal-stretch: 1;
+            text: MainState.status;
+            font-size: 18px;
+            color: MainState.tone == Tone.quiet ? Palette.foreground : Tones.color(MainState.tone);
+            vertical-alignment: center;
+        }
+        if MainState.several-profiles: Choice {
+            width: 140px;
+            cross-axis-self-alignment: center;
+            label: T.t("profile");
+            options: MainState.profiles;
+            picked(i) => { MainState.pick-profile(i); }
+        }
+        if MainState.button != "": Button {
+            text: MainState.button;
+            primary: true;
+            enabled: MainState.button-enabled;
+            min-width: 110px;
+            cross-axis-self-alignment: center;
+            clicked => { MainState.press(); }
+        }
+        Button {
+            text: T.t("settings");
+            cross-axis-self-alignment: center;
+            clicked => { AppState.open(Page.settings); }
+        }
+    }
+    if MainState.hint != "": Muted { text: MainState.hint; }
+
+    if MainState.problem.title != "": Banner {
+        title: MainState.problem.title;
+        detail: MainState.problem.detail;
+        action: MainState.problem.action;
+        can-hide: MainState.problem.can-hide;
+        act => { MainState.problem-action(); }
+        hide => { MainState.problem-hide(); }
+    }
+
+    Scroll {
+        spacing: 8px;
+        for row in MainState.rows: RowCard { view: row; }
+    }
+
+    if MainState.has-profile: HorizontalLayout {
+        spacing: 8px;
+        Button {
+            text: T.t("add_translation");
+            clicked => { AppState.open(Page.add); }
+        }
+        Button {
+            text: T.t("connect_apps");
+            clicked => { AppState.open(Page.connect); }
+        }
+        Muted {
+            horizontal-stretch: 1;
+            text: MainState.cost;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+        }
+    }
+}

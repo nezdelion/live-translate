@@ -54,9 +54,10 @@ pub const SETUP_SPEAK_DEVICE: &str = "lt_speak";
 pub const SETUP_LISTEN_DIRECTION: &str = "listen";
 pub const SETUP_SPEAK_DIRECTION: &str = "speak";
 
-/// Request for the engine's one-step setup of profile `main` and its virtual devices.
+/// Request for the engine's one-step setup of a profile and its virtual devices.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Setup {
+    pub profile: String,
     pub key: String,
     pub language: String,
     pub output: String,
@@ -70,6 +71,10 @@ pub struct Setup {
 pub struct Speech {
     pub language: String,
     pub microphone: String,
+    /// Whether `lt_speak` has passthrough; `None` keeps an existing device's state and turns it on
+    /// for a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passthrough: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,6 +252,9 @@ pub struct DirectionStatus {
     pub direction: String,
     pub state: DirectionState,
     pub usage: DirectionUsage,
+    /// Why the direction is in `Error`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<FatalError>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -296,6 +304,8 @@ pub struct DeviceList {
     pub orphans: Vec<String>,
     /// System default audio output endpoint, if known.
     pub default_sink: Option<String>,
+    /// The run of another process, if one is active.
+    pub other_run: Option<RunInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -389,6 +399,35 @@ pub struct KeyReport {
     pub checks: Vec<KeyCheck>,
     /// For example two keys of different tiers sharing one value.
     pub warnings: Vec<String>,
+}
+
+/// A stored key usable by setup: verified by its provider, or left unchecked after a
+/// non-rejection failure (for example no network or exhausted quota).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkingKey {
+    pub name: String,
+    pub provider: String,
+    pub tier: Tier,
+    /// `None` when the provider accepted the key; `Some(error)` when it could not be checked.
+    pub unchecked: Option<ProviderError>,
+    pub warnings: Vec<String>,
+}
+
+/// Target key for a pasted API key value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyTarget {
+    pub name: String,
+    pub provider: String,
+    pub tier: Tier,
+    pub env_var: Option<String>,
+    pub replace: bool,
+}
+
+/// Why a pasted API key value cannot be stored into the target key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyTargetError {
+    NotApproved { name: String, provider: String },
+    Unreadable { name: String, error: String },
 }
 
 /// Error returned by engine commands; frontends map it to exit codes and messages.

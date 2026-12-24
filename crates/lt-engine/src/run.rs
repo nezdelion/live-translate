@@ -1117,6 +1117,7 @@ fn preparing_status(
                         cost: estimate(Usage::default(), provider, tier),
                         fatal: false,
                     },
+                    error: None,
                 }
             })
             .collect(),

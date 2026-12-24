@@ -1,0 +1,160 @@
+import { Button } from "std-widgets.slint";
+import { LanguageChoice } from "language.slint";
+import { MainState, RowView, Sign, T } from "model.slint";
+import { Card, Failure, Field, Heading, Line, Muted, StateSign, Toggle, Tones, Volume } from "widgets.slint";
+
+export component RowCard inherits Card {
+    in property <RowView> view;
+
+    VerticalLayout {
+        padding: 10px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 6px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            StateSign {
+                sign: root.view.sign;
+                tone: root.view.tone;
+                text: root.view.state;
+                cross-axis-self-alignment: center;
+            }
+            Heading {
+                // The same in every row, so what follows is a column.
+                width: 120px;
+                text: root.view.caption;
+                vertical-alignment: center;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+            Muted {
+                // Takes only what the rest leaves, so it is the first to be cut.
+                preferred-width: 0px;
+                horizontal-stretch: 1;
+                text: root.view.saving ? T.t("saving") : root.view.phrase != "" ? root.view.phrase : root.view.route;
+                font-italic: !root.view.saving && root.view.phrase != "";
+                vertical-alignment: center;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+            LanguageChoice {
+                width: 100px;
+                short: root.view.language-code;
+                label: root.view.language-label;
+                options: root.view.language;
+                picked(i) => { MainState.pick-language(root.view.id, i); }
+            }
+            Button {
+                icon: root.view.expanded ? @image-url("../icons/chevron-up.svg") : @image-url("../icons/chevron-down.svg");
+                icon-size: 16px;
+                colorize-icon: true;
+                accessible-label: root.view.more-label;
+                accessible-expandable: true;
+                accessible-expanded: root.view.expanded;
+                clicked => { MainState.expand(root.view.id); }
+            }
+            Toggle {
+                label: root.view.switch-label;
+                checked: root.view.enabled;
+                toggled(on) => { MainState.switch-row(root.view.id, on); }
+            }
+        }
+
+        if root.view.sign == Sign.trouble || root.view.hint != "" || root.view.action != "" || root.view.problem != "" || root.view.detail != "": HorizontalLayout {
+            // Under the caption.
+            padding-left: 26px;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                spacing: 2px;
+                if root.view.sign == Sign.trouble || root.view.hint != "": HorizontalLayout {
+                    spacing: 8px;
+                    if root.view.sign == Sign.trouble: Text {
+                        text: root.view.state;
+                        color: Tones.color(root.view.tone);
+                        font-weight: 600;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.view.hint;
+                        wrap: word-wrap;
+                    }
+                }
+                if root.view.problem != "" || root.view.detail != "": Failure {
+                    text: root.view.problem;
+                    detail: root.view.detail;
+                }
+            }
+            if root.view.action != "": VerticalLayout {
+                alignment: center;
+                Button {
+                    text: root.view.action;
+                    clicked => { MainState.row-action(root.view.id); }
+                }
+            }
+        }
+
+        if root.view.expanded: VerticalLayout {
+            padding-left: 26px;
+            spacing: 6px;
+            Rectangle { height: 1px; background: root.border-color; }
+            if root.view.route != "": Line {
+                label: T.t("route");
+                Text {
+                    text: root.view.route;
+                    accessible-label: T.t("route") + ": " + self.text;
+                    wrap: word-wrap;
+                }
+            }
+            if root.view.phrase != "": Line {
+                label: T.t("last_phrase");
+                Text {
+                    text: root.view.phrase;
+                    accessible-label: T.t("last_phrase") + ": " + self.text;
+                    font-italic: true;
+                    wrap: word-wrap;
+                }
+            }
+            if root.view.has-device: Field {
+                label: root.view.device-label;
+                options: root.view.device;
+                picked(i) => { MainState.pick-device(root.view.id, i); }
+            }
+            Field {
+                label: T.t("key");
+                options: root.view.key;
+                picked(i) => { MainState.pick-key(root.view.id, i); }
+            }
+            if root.view.has-original: Line {
+                label: root.view.original-label;
+                Volume {
+                    label: root.view.original-label;
+                    value: root.view.original-volume;
+                    saving: root.view.saving;
+                    released(v) => { MainState.set-original(root.view.id, v); }
+                }
+            }
+            if root.view.original-action != "": Line {
+                label: root.view.original-label;
+                HorizontalLayout {
+                    alignment: start;
+                    Button {
+                        text: root.view.original-action;
+                        clicked => { MainState.original-on(root.view.id); }
+                    }
+                }
+            }
+            Line {
+                HorizontalLayout {
+                    alignment: start;
+                    Button {
+                        text: T.t("remove_row");
+                        clicked => { MainState.remove(root.view.id); }
+                    }
+                }
+            }
+        }
+    }
+}

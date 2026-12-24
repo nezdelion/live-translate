@@ -25,6 +25,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
         ],
     ),
     ("lt-cli", &["lt-engine", "lt-bootstrap"]),
+    ("lt-ui-slint", &["lt-engine", "lt-bootstrap"]),
     // Test fakes; only ever a dev-dependency.
     ("lt-testkit", &["lt-core", "lt-platform"]),
     // End-to-end harness; see DEV_ONLY.

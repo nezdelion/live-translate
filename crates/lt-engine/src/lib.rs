@@ -16,14 +16,15 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+pub use keys::{is_key_rejected, key_for_paste};
 pub use lt_core::{Credential, api, config, cost, ports, provider};
 pub use store::Paths;
 
 use lt_core::api::{
-    AddKey, ApiError, Delivery, DeviceList, Draft, Event, EventKind, KeyInfo, KeyReport,
-    ProviderInfo, RunEnd, RunId, SETUP_LISTEN_DEVICE, SETUP_LISTEN_DIRECTION, SETUP_PROFILE,
+    AddKey, ApiError, Delivery, DeviceList, Draft, Event, EventKind, KeyInfo, KeyProblem,
+    KeyReport, ProviderInfo, RunEnd, RunId, SETUP_LISTEN_DEVICE, SETUP_LISTEN_DIRECTION,
     SETUP_SPEAK_DEVICE, SETUP_SPEAK_DIRECTION, Settings, Setup, ShutdownReport, StartRequest,
-    Status,
+    Status, WorkingKey,
 };
 use lt_core::config::{Config, Device, DeviceKind, Direction, Profile};
 use lt_core::ports::{
@@ -257,43 +258,67 @@ fn mutate(
     Ok(())
 }
 
-const SETUP_LISTEN_DESCRIPTION: &str = "LT · App sound";
-const SETUP_SPEAK_DESCRIPTION: &str = "LT · Translated mic";
+/// Whether no direction of any profile uses a key with a value (or one that cannot be read now).
+pub fn needs_setup(profiles: &[Profile], keys: &[KeyInfo]) -> bool {
+    let has_value = |name: &str| keys.iter().any(|k| k.name == name && !k.is_empty());
+    !profiles
+        .iter()
+        .flat_map(|p| &p.directions)
+        .any(|d| has_value(&d.key))
+}
 
-fn set_up_device(
-    ctx: &Ctx,
+const SETUP_LISTEN_DESCRIPTION: &str = "LT · App sound";
+pub const SETUP_SPEAK_DESCRIPTION: &str = "LT · Translated mic";
+
+/// Adds device `id` to `config` or applies the `passthrough` choice to the existing one.
+fn plan_device(
+    config: &mut Config,
     id: &str,
     kind: DeviceKind,
     description: &str,
     target: &str,
-    warnings: &mut Vec<String>,
-) -> Result<(), ApiError> {
-    let existing = ctx.store.config()?.device(id).cloned();
-    match existing {
-        None => devices::add(
-            ctx,
-            &Device {
-                id: id.to_owned(),
-                kind,
-                description: description.to_owned(),
-                persist: true,
-                passthrough: Some(target.to_owned()),
-                original_volume: None,
-            },
-        ),
-        Some(dev) if dev.passthrough.is_some() => {
-            warnings.extend(devices::edit_passthrough(
-                ctx,
-                id,
-                devices::PassthroughEdit::Set {
-                    target: Some(target),
-                    original_volume: None,
-                },
-            )?);
-            Ok(())
+    passthrough: Option<bool>,
+) {
+    if let Some(dev) = config.devices.iter_mut().find(|d| d.id == id) {
+        if passthrough == Some(false) {
+            dev.passthrough = None;
+            dev.original_volume = None;
+        } else if passthrough == Some(true) || dev.passthrough.is_some() {
+            dev.passthrough = Some(target.to_owned());
         }
-        Some(_) => Ok(()),
+    } else {
+        config.devices.push(Device {
+            id: id.to_owned(),
+            kind,
+            description: description.to_owned(),
+            persist: true,
+            passthrough: (passthrough != Some(false)).then(|| target.to_owned()),
+            original_volume: None,
+        });
     }
+}
+
+/// Brings the device `id` to its state in `planned`; returns warnings.
+fn set_up_device(
+    ctx: &Ctx,
+    planned: &Config,
+    id: &str,
+    passthrough: Option<bool>,
+) -> Result<Vec<String>, ApiError> {
+    let device = planned.device(id).expect("planned by plan_setup");
+    if ctx.store.config()?.device(id).is_none() {
+        return devices::add(ctx, device).map(|()| Vec::new());
+    }
+    let edit = match &device.passthrough {
+        Some(target) => devices::PassthroughEdit::Set {
+            target: Some(target),
+            original_volume: None,
+        },
+        // Even when the config has no passthrough: the audio server may still have a loopback.
+        None if passthrough == Some(false) => devices::PassthroughEdit::Remove,
+        None => return Ok(Vec::new()),
+    };
+    devices::edit_passthrough(ctx, id, edit)
 }
 
 fn upsert_direction(
@@ -317,71 +342,102 @@ fn upsert_direction(
     }
 }
 
-fn set_up(ctx: &Ctx, setup: &Setup) -> Result<Vec<String>, ApiError> {
-    // Refuse before touching devices; saving the profile is guarded anyway.
-    {
-        let tx = ctx.store.begin()?;
-        if let Some(run) = tx.other_run()
-            && run.profile.as_deref() == Some(SETUP_PROFILE)
-        {
-            return Err(ApiError::RunElsewhere(run.clone()));
-        }
-    }
-    let mut warnings = Vec::new();
-    set_up_device(
-        ctx,
+/// Applies `setup` to `config`: devices, profile and defaults.
+fn plan_setup(ctx: &Ctx, config: &mut Config, setup: &Setup) -> Result<(), ApiError> {
+    plan_device(
+        config,
         SETUP_LISTEN_DEVICE,
         DeviceKind::Speaker,
         SETUP_LISTEN_DESCRIPTION,
         &setup.output,
-        &mut warnings,
-    )?;
+        None,
+    );
     if let Some(speech) = &setup.speech {
-        set_up_device(
-            ctx,
+        plan_device(
+            config,
             SETUP_SPEAK_DEVICE,
             DeviceKind::Mic,
             SETUP_SPEAK_DESCRIPTION,
             &speech.microphone,
-            &mut warnings,
-        )?;
+            speech.passthrough,
+        );
     }
-    mutate(ctx, |c| {
-        c.language = Some(setup.language.clone());
-        c.last_profile = Some(SETUP_PROFILE.to_owned());
-        if !c.profiles.iter().any(|p| p.name == SETUP_PROFILE) {
-            c.profiles.push(Profile {
-                name: SETUP_PROFILE.to_owned(),
-                directions: Vec::new(),
-            });
+    config.language = Some(setup.language.clone());
+    config.last_profile = Some(setup.profile.clone());
+    if !config.profiles.iter().any(|p| p.name == setup.profile) {
+        config.profiles.push(Profile {
+            name: setup.profile.clone(),
+            directions: Vec::new(),
+        });
+    }
+    let directions = &profile_mut(config, &setup.profile)?.directions;
+    let key_of = |id: &str| {
+        let direction = directions.iter().find(|d| d.id == id);
+        direction.map(|d| d.key.clone())
+    };
+    let listen_key = key_of(SETUP_LISTEN_DIRECTION);
+    let speak_key = match key_of(SETUP_SPEAK_DIRECTION) {
+        Some(key)
+            if setup.speech.is_some()
+                && listen_key.as_ref() != Some(&key)
+                && !keys::is_empty(ctx, config, &ctx.store.keys()?, &key) =>
+        {
+            key
         }
-        let profile = profile_mut(c, SETUP_PROFILE)?;
+        _ => setup.key.clone(),
+    };
+    let profile = profile_mut(config, &setup.profile)?;
+    upsert_direction(
+        profile,
+        SETUP_LISTEN_DIRECTION,
+        SETUP_LISTEN_DEVICE,
+        &setup.language,
+        &setup.key,
+        &setup.output,
+    );
+    if let Some(speech) = &setup.speech {
         upsert_direction(
             profile,
-            SETUP_LISTEN_DIRECTION,
-            SETUP_LISTEN_DEVICE,
-            &setup.language,
-            &setup.key,
-            &setup.output,
+            SETUP_SPEAK_DIRECTION,
+            &speech.microphone,
+            &speech.language,
+            &speak_key,
+            SETUP_SPEAK_DEVICE,
         );
-        if let Some(speech) = &setup.speech {
-            upsert_direction(
-                profile,
-                SETUP_SPEAK_DIRECTION,
-                &speech.microphone,
-                &speech.language,
-                &setup.key,
-                SETUP_SPEAK_DEVICE,
-            );
-        } else if let Some(speak) = profile
-            .directions
-            .iter_mut()
-            .find(|d| d.id == SETUP_SPEAK_DIRECTION)
+    } else if let Some(speak) = profile
+        .directions
+        .iter_mut()
+        .find(|d| d.id == SETUP_SPEAK_DIRECTION)
+    {
+        speak.enabled = false;
+    }
+    Ok(())
+}
+
+fn set_up(ctx: &Ctx, setup: &Setup) -> Result<Vec<String>, ApiError> {
+    // Refuse before touching devices; saving the profile is guarded anyway.
+    let planned = {
+        let tx = ctx.store.begin()?;
+        if let Some(run) = tx.other_run()
+            && run.profile.as_deref() == Some(setup.profile.as_str())
         {
-            speak.enabled = false;
+            return Err(ApiError::RunElsewhere(run.clone()));
         }
-        Ok(())
-    })?;
+        let mut planned = tx.config()?;
+        plan_setup(ctx, &mut planned, setup)?;
+        ctx.store.check(&planned)?;
+        planned
+    };
+    let mut warnings = set_up_device(ctx, &planned, SETUP_LISTEN_DEVICE, None)?;
+    if let Some(speech) = &setup.speech {
+        warnings.extend(set_up_device(
+            ctx,
+            &planned,
+            SETUP_SPEAK_DEVICE,
+            speech.passthrough,
+        )?);
+    }
+    mutate(ctx, |config| plan_setup(ctx, config, setup))?;
     Ok(warnings)
 }
 
@@ -586,6 +642,15 @@ impl EngineHandle {
         self.op(|ctx| Ok(ctx.store.config()?.profiles)).await
     }
 
+    /// The profiles and the name of the last one that started, from one read of the config.
+    pub async fn profiles_and_last(&self) -> Result<(Vec<Profile>, Option<String>), ApiError> {
+        self.op(|ctx| {
+            let config = ctx.store.config()?;
+            Ok((config.profiles, config.last_profile))
+        })
+        .await
+    }
+
     pub async fn create_profile(&self, profile: Profile) -> Result<(), ApiError> {
         self.op(move |ctx| {
             mutate(ctx, |c| {
@@ -739,9 +804,52 @@ impl EngineHandle {
         .await
     }
 
-    /// Creates or updates the standard virtual devices and profile `main`, returning warnings.
+    /// Creates or updates the standard virtual devices and a profile, returning warnings.
     pub async fn set_up(&self, setup: Setup) -> Result<Vec<String>, ApiError> {
         self.op(move |ctx| set_up(ctx, &setup)).await
+    }
+
+    /// Whether no direction of any profile uses a key with a value (or one that cannot be read
+    /// now).
+    pub async fn needs_setup(&self) -> Result<bool, ApiError> {
+        self.op(|ctx| {
+            let config = ctx.store.config()?;
+            let keys = keys::list(ctx)?;
+            Ok(needs_setup(&config.profiles, &keys))
+        })
+        .await
+    }
+
+    /// The first stored, approved key (`preferred` before the others) that its provider does not
+    /// reject.
+    pub async fn find_working_key(
+        &self,
+        keys: &[KeyInfo],
+        preferred: Option<&str>,
+    ) -> Option<WorkingKey> {
+        let mut stored: Vec<&KeyInfo> = keys
+            .iter()
+            .filter(|k| matches!(k.value, Ok(Some(_))) && k.approved)
+            .collect();
+        stored.sort_by_key(|k| preferred != Some(k.name.as_str()));
+        for key in stored {
+            let Ok(report) = self.check_key(&key.name).await else {
+                continue;
+            };
+            let unchecked = match report.checks.into_iter().next().map(|c| c.result) {
+                Some(Ok(())) => None,
+                Some(Err(KeyProblem::Provider(e))) if !is_key_rejected(&e) => Some(e),
+                _ => continue,
+            };
+            return Some(WorkingKey {
+                name: key.name.clone(),
+                provider: key.provider.clone(),
+                tier: key.tier,
+                unchecked,
+                warnings: report.warnings,
+            });
+        }
+        None
     }
 
     // ------------------------------------------------------------ drafts

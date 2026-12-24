@@ -5,10 +5,12 @@
 use std::sync::Arc;
 
 use lt_core::Credential;
-use lt_core::api::{AddKey, ApiError, KeyCheck, KeyInfo, KeyProblem, KeyReport};
+use lt_core::api::{
+    AddKey, ApiError, KeyCheck, KeyInfo, KeyProblem, KeyReport, KeyTarget, KeyTargetError,
+};
 use lt_core::config::{Config, Key, Provider, Tier};
 use lt_core::ports::SecretError;
-use lt_core::provider::ProviderKind;
+use lt_core::provider::{ProviderError, ProviderErrorKind, ProviderKind};
 use url::Url;
 
 use crate::store::{Binding, KeyState, Tx, default_endpoints, endpoints, failed};
@@ -88,6 +90,62 @@ fn usable<'c>(
         )));
     }
     Ok((key, provider, kind))
+}
+
+/// Only these say that the key itself is wrong; other failures leave it undecided.
+pub fn is_key_rejected(error: &ProviderError) -> bool {
+    matches!(
+        error.kind,
+        ProviderErrorKind::InvalidKey | ProviderErrorKind::PermissionDenied
+    )
+}
+
+/// Picks the key that receives a pasted value for `tier`, refusing to overwrite a key that is
+/// waiting for endpoint approval or cannot be read now.
+pub fn key_for_paste(keys: &[KeyInfo], tier: Tier) -> Result<KeyTarget, KeyTargetError> {
+    if let Some(key) = keys.iter().find(|k| k.tier == tier) {
+        if let Err(error) = &key.value {
+            return Err(KeyTargetError::Unreadable {
+                name: key.name.clone(),
+                error: error.clone(),
+            });
+        }
+        if !key.approved {
+            return Err(KeyTargetError::NotApproved {
+                name: key.name.clone(),
+                provider: key.provider.clone(),
+            });
+        }
+        return Ok(KeyTarget {
+            name: key.name.clone(),
+            provider: key.provider.clone(),
+            tier,
+            env_var: key.env_var.clone(),
+            replace: true,
+        });
+    }
+    let name = match tier {
+        Tier::Free => "free",
+        Tier::Paid => "paid",
+    };
+    Ok(KeyTarget {
+        name: name.to_owned(),
+        provider: "gemini".to_owned(),
+        tier,
+        env_var: None,
+        replace: false,
+    })
+}
+
+/// Known to have no value, unlike a value that cannot be read now.
+pub(crate) fn is_empty(ctx: &Ctx, config: &Config, keys: &KeyState, name: &str) -> bool {
+    let Some(key) = config.keys.get(name) else {
+        return true;
+    };
+    let secret_id = keys
+        .binding(&key.provider, name)
+        .and_then(|b| b.secret_id.as_deref());
+    matches!(ctx.secrets.get(secret_id, key.env_var.as_deref()), Ok(None))
 }
 
 /// Key `name` with its value, approved for its provider's current endpoints.

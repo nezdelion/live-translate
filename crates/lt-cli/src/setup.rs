@@ -2,14 +2,15 @@
 
 use std::io;
 
+use lt_bootstrap::locale_language;
 use lt_engine::api::{
-    AddKey, KeyInfo, KeyProblem, SETUP_LISTEN_DEVICE, SETUP_LISTEN_DIRECTION, SETUP_PROFILE,
-    SETUP_SPEAK_DEVICE, SETUP_SPEAK_DIRECTION, Setup, Speech, StartRequest,
+    AddKey, KeyInfo, KeyProblem, KeyTargetError, SETUP_LISTEN_DEVICE, SETUP_LISTEN_DIRECTION,
+    SETUP_PROFILE, SETUP_SPEAK_DEVICE, SETUP_SPEAK_DIRECTION, Setup, Speech, StartRequest,
 };
 use lt_engine::config::{Profile, Tier};
 use lt_engine::ports::{Endpoint, EndpointKind};
-use lt_engine::provider::{ProviderError, ProviderErrorKind, TargetLanguages};
-use lt_engine::{Credential, EngineHandle};
+use lt_engine::provider::TargetLanguages;
+use lt_engine::{Credential, EngineHandle, is_key_rejected, key_for_paste};
 
 use crate::{Console, FAILED, OK, fail};
 
@@ -47,24 +48,6 @@ fn ask_tier(console: &mut dyn Console) -> Result<Tier, ()> {
             _ => console.err("Please enter free or paid."),
         }
     }
-}
-
-fn locale_language() -> Option<String> {
-    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        let Ok(raw) = std::env::var(var) else {
-            continue;
-        };
-        let code = raw
-            .split(['.', '@', '_', '-'])
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        if !code.is_empty() && code != "c" && code != "posix" {
-            return Some(code);
-        }
-    }
-    None
 }
 
 fn ask_language(
@@ -139,47 +122,21 @@ fn pick_endpoint<'a>(
     }
 }
 
-/// Only these say that the key itself is wrong; other failures leave it undecided.
-fn rejected(e: &ProviderError) -> bool {
-    matches!(
-        e.kind,
-        ProviderErrorKind::InvalidKey | ProviderErrorKind::PermissionDenied
-    )
-}
-
-/// The first stored key, `preferred` before the others, that the provider does not reject.
-async fn find_working_key(
-    engine: &EngineHandle,
-    console: &mut dyn Console,
-    keys: &[KeyInfo],
-    preferred: Option<&str>,
-) -> Option<ChosenKey> {
-    let mut stored: Vec<&KeyInfo> = keys
-        .iter()
-        .filter(|k| matches!(k.value, Ok(Some(_))) && k.approved)
-        .collect();
-    stored.sort_by_key(|k| preferred != Some(k.name.as_str()));
-    for key in stored {
-        let Ok(report) = engine.check_key(&key.name).await else {
-            continue;
-        };
-        match report.checks.first().map(|c| &c.result) {
-            Some(Ok(())) => console.out(&format!("Using key `{}` (works).", key.name)),
-            Some(Err(KeyProblem::Provider(e))) if !rejected(e) => console.err(&format!(
-                "warning: key `{}` was not checked ({e}); using it",
-                key.name
-            )),
-            _ => continue,
-        }
-        for warning in report.warnings {
-            console.err(&format!("warning: {warning}"));
-        }
-        return Some(ChosenKey {
-            name: key.name.clone(),
-            provider: key.provider.clone(),
-        });
+fn use_working_key(console: &mut dyn Console, found: lt_engine::api::WorkingKey) -> ChosenKey {
+    match &found.unchecked {
+        None => console.out(&format!("Using key `{}` (works).", found.name)),
+        Some(e) => console.err(&format!(
+            "warning: key `{}` was not checked ({e}); using it",
+            found.name
+        )),
     }
-    None
+    for warning in found.warnings {
+        console.err(&format!("warning: {warning}"));
+    }
+    ChosenKey {
+        name: found.name,
+        provider: found.provider,
+    }
 }
 
 async fn choose_key(
@@ -188,8 +145,8 @@ async fn choose_key(
     keys: &[KeyInfo],
     preferred: Option<&str>,
 ) -> Result<ChosenKey, u8> {
-    if let Some(found) = find_working_key(engine, console, keys, preferred).await {
-        return Ok(found);
+    if let Some(found) = engine.find_working_key(keys, preferred).await {
+        return Ok(use_working_key(console, found));
     }
     if let Some((key, e)) = keys
         .iter()
@@ -204,27 +161,22 @@ async fn choose_key(
     let Ok(tier) = ask_tier(console) else {
         return Err(FAILED);
     };
-    let existing = keys.iter().find(|k| k.tier == tier);
-    if let Some(key) = existing
-        && !key.approved
-    {
-        console.err(&format!(
-            "error: the endpoint of provider `{provider}` changed; allow key `{name}` for it \
-             with `lt keys approve {name}`",
-            provider = key.provider,
-            name = key.name
-        ));
-        return Err(FAILED);
-    }
-    let (name, provider, env_var, mut replace) = if let Some(k) = existing {
-        (k.name.clone(), k.provider.clone(), k.env_var.clone(), true)
-    } else {
-        let name = match tier {
-            Tier::Free => "free",
-            Tier::Paid => "paid",
-        };
-        (name.to_owned(), "gemini".to_owned(), None, false)
+    let target = match key_for_paste(keys, tier) {
+        Ok(target) => target,
+        Err(KeyTargetError::NotApproved { name, provider }) => {
+            console.err(&format!(
+                "error: the endpoint of provider `{provider}` changed; allow key `{name}` for it \
+                 with `lt keys approve {name}`"
+            ));
+            return Err(FAILED);
+        }
+        Err(KeyTargetError::Unreadable { name, error }) => {
+            console.err(&format!("error: reading key `{name}`: {error}"));
+            return Err(FAILED);
+        }
     };
+    let (name, provider, env_var, mut replace) =
+        (target.name, target.provider, target.env_var, target.replace);
     loop {
         let value = match console.secret("Paste the API key (input is hidden): ") {
             Ok(v) => v.trim().to_owned(),
@@ -269,7 +221,7 @@ async fn choose_key(
         }
         match report.checks.first().map(|c| &c.result) {
             Some(Ok(())) => return Ok(ChosenKey { name, provider }),
-            Some(Err(KeyProblem::Provider(e))) if !rejected(e) => {
+            Some(Err(KeyProblem::Provider(e))) if !is_key_rejected(e) => {
                 console.err(&format!("warning: the key was not checked ({e})"));
                 return Ok(ChosenKey { name, provider });
             }
@@ -420,6 +372,7 @@ pub async fn run(engine: &EngineHandle, console: &mut dyn Console, auto_start: b
         Some(Speech {
             language: their_language,
             microphone: mic.name.clone(),
+            passthrough: None,
         })
     } else {
         None
@@ -453,6 +406,7 @@ pub async fn run(engine: &EngineHandle, console: &mut dyn Console, auto_start: b
 
     let warnings = match engine
         .set_up(Setup {
+            profile: SETUP_PROFILE.into(),
             key: chosen_key.name.clone(),
             language: my_language,
             output: output_name,

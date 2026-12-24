@@ -1,0 +1,204 @@
+// The choice of a language from a long list, with a search by its name.
+
+import { LineEdit, Palette, ScrollView } from "std-widgets.slint";
+import { Options, T } from "model.slint";
+import { Line, Muted } from "widgets.slint";
+
+/// The open list. Made anew each time it opens, so the search starts empty.
+component Finder inherits Rectangle {
+    in property <Options> options;
+    callback picked(index: int);
+    callback leave();
+
+    /// Indexes of the names that match.
+    property <[int]> found: T.find(root.options.names, field.text);
+    /// The marked line of `found`.
+    property <int> at;
+    property <length> line: 32px;
+
+    function go(to: int) {
+        root.at = clamp(to, 0, max(0, root.found.length - 1));
+        if root.at * root.line + list.content-y < 0px {
+            list.content-y = -root.at * root.line;
+        } else if (root.at + 1) * root.line + list.content-y > list.height {
+            list.content-y = list.height - (root.at + 1) * root.line;
+        }
+    }
+
+    background: Palette.background;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Palette.foreground.with-alpha(0.3);
+    forward-focus: field;
+
+    VerticalLayout {
+        padding: 6px;
+        spacing: 6px;
+        field := LineEdit {
+            accessible-label: T.t("find_language");
+            placeholder-text: T.t("find_language");
+            edited => {
+                list.content-y = 0px;
+                root.go(0);
+            }
+            accepted => {
+                if root.found.length > 0 { root.picked(root.found[root.at]); }
+            }
+            key-pressed(event) => {
+                if event.text == Key.UpArrow {
+                    root.go(root.at - 1);
+                    return accept;
+                }
+                if event.text == Key.DownArrow {
+                    root.go(root.at + 1);
+                    return accept;
+                }
+                if event.text == Key.Escape {
+                    root.leave();
+                    return accept;
+                }
+                reject
+            }
+        }
+        list := ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                if root.found.length == 0: Muted { text: T.t("nothing_found"); }
+                for index[i] in root.found: Rectangle {
+                    height: root.line;
+                    border-radius: 4px;
+                    background: i == root.at ? Palette.accent-background
+                        : touch.has-hover ? Palette.foreground.with-alpha(0.08) : transparent;
+                    accessible-role: list-item;
+                    accessible-label: root.options.names[index];
+                    accessible-item-selected: i == root.at;
+                    accessible-action-default => { root.picked(index); }
+                    touch := TouchArea { clicked => { root.picked(index); } }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        Text {
+                            text: root.options.names[index];
+                            color: i == root.at ? Palette.accent-foreground : Palette.foreground;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    init => { root.go(root.options.index); }
+}
+
+/// Looks like the other lists. Shows what the app says: a pick is reported and shown once the
+/// app has taken it.
+export component LanguageChoice {
+    in property <string> label;
+    in property <Options> options;
+    in property <bool> enabled: true;
+    /// Shown instead of the name, which is then in a tooltip.
+    in property <string> short;
+    callback picked(index: int);
+    property <string> name: root.options.names[root.options.index];
+
+    min-width: 100px;
+    min-height: 32px;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    forward-focus: focus;
+
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: root.name;
+    accessible-enabled: root.enabled;
+    accessible-expandable: true;
+    accessible-expanded: popup.is-open;
+    accessible-action-expand => { root.open(); }
+
+    function open() {
+        if root.enabled { popup.show(); }
+    }
+
+    Rectangle {
+        border-radius: 3px;
+        border-width: focus.has-focus ? 2px : 1px;
+        border-color: focus.has-focus ? Palette.foreground : Palette.foreground.with-alpha(0.08);
+        background: touch.has-hover ? Palette.control-background.with-alpha(0.6) : Palette.control-background;
+        opacity: root.enabled ? 1 : 0.5;
+        HorizontalLayout {
+            padding-left: 11px;
+            padding-right: 11px;
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1;
+                text: root.short != "" ? root.short : root.name;
+                color: Palette.control-foreground;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+            Image {
+                width: 12px;
+                source: @image-url("../icons/chevron-down.svg");
+                colorize: Palette.foreground.with-alpha(0.6);
+                accessible-role: none;
+            }
+        }
+        if root.short != "": Rectangle {
+            Tooltip { text: @markdown("\{root.name}"); }
+        }
+    }
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space || event.text == Key.DownArrow {
+                root.open();
+                return accept;
+            }
+            reject
+        }
+        touch := TouchArea {
+            enabled: root.enabled;
+            clicked => {
+                focus.focus();
+                root.open();
+            }
+        }
+    }
+
+    popup := PopupWindow {
+        // Ends where the control does.
+        x: root.width - self.width;
+        y: root.height + 2px;
+        width: max(root.width, 260px);
+        height: 278px;
+        close-policy: close-on-click-outside;
+        forward-focus: finder;
+        finder := Finder {
+            options: root.options;
+            picked(i) => {
+                root.picked(i);
+                popup.close();
+            }
+            leave => { popup.close(); }
+        }
+    }
+}
+
+/// A choice of a language with its label before it.
+export component LanguageField inherits Line {
+    in property <Options> options;
+    in property <bool> enabled: true;
+    callback picked(index: int);
+    LanguageChoice {
+        label: root.label;
+        options: root.options;
+        enabled: root.enabled;
+        picked(i) => { root.picked(i); }
+    }
+}

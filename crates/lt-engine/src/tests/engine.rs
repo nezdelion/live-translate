@@ -1173,12 +1173,14 @@ env_var = "FREE"
     let warnings = h
         .engine
         .set_up(Setup {
+            profile: "main".into(),
             key: "free".into(),
             language: "ru".into(),
             output: "headset".into(),
             speech: Some(Speech {
                 language: "en".into(),
                 microphone: "mic".into(),
+                passthrough: None,
             }),
         })
         .await
@@ -1247,6 +1249,7 @@ env_var = "FREE"
     h2.devices.foreign("headset", EndpointKind::Sink);
     h2.engine
         .set_up(Setup {
+            profile: "main".into(),
             key: "free".into(),
             language: "ru".into(),
             output: "headset".into(),
@@ -1288,12 +1291,14 @@ async fn set_up_replaces_last_profile_keeps_other_options_and_respects_passthrou
     // Run setup with speech -> last_profile becomes `main`, `video` untouched.
     h.engine
         .set_up(Setup {
+            profile: "main".into(),
             key: "paid".into(),
             language: "ru".into(),
             output: "headset".into(),
             speech: Some(Speech {
                 language: "en".into(),
                 microphone: "mic".into(),
+                passthrough: None,
             }),
         })
         .await
@@ -1328,12 +1333,14 @@ async fn set_up_replaces_last_profile_keeps_other_options_and_respects_passthrou
     // - `lt_speak` passthrough stays off
     h.engine
         .set_up(Setup {
+            profile: "main".into(),
             key: "paid".into(),
             language: "de".into(),
             output: "speakers".into(),
             speech: Some(Speech {
                 language: "es".into(),
                 microphone: "mic2".into(),
+                passthrough: None,
             }),
         })
         .await
@@ -1361,6 +1368,7 @@ async fn set_up_replaces_last_profile_keeps_other_options_and_respects_passthrou
     // Repeat without speech -> `speak` is disabled, not removed, and `lt_speak` still exists.
     h.engine
         .set_up(Setup {
+            profile: "main".into(),
             key: "paid".into(),
             language: "de".into(),
             output: "speakers".into(),
@@ -1389,6 +1397,7 @@ async fn set_up_replaces_last_profile_keeps_other_options_and_respects_passthrou
     let err = h
         .engine
         .set_up(Setup {
+            profile: "main".into(),
             key: "paid".into(),
             language: "de".into(),
             output: "speakers".into(),
@@ -1397,4 +1406,477 @@ async fn set_up_replaces_last_profile_keeps_other_options_and_respects_passthrou
         .await
         .unwrap_err();
     assert!(matches!(err, ApiError::RunElsewhere(_)), "{err:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn set_up_second_profile_shares_devices_and_keeps_main() {
+    use lt_core::api::{Setup, Speech};
+
+    let h = Harness::new(Some(CONFIG));
+    h.devices.foreign("headset", EndpointKind::Sink);
+    h.devices.foreign("speakers", EndpointKind::Sink);
+    h.devices.foreign("mic", EndpointKind::Source);
+
+    h.engine
+        .set_up(Setup {
+            profile: "main".into(),
+            key: "paid".into(),
+            language: "ru".into(),
+            output: "headset".into(),
+            speech: Some(Speech {
+                language: "en".into(),
+                microphone: "mic".into(),
+                passthrough: None,
+            }),
+        })
+        .await
+        .unwrap();
+    let main_before = h
+        .config()
+        .profiles
+        .into_iter()
+        .find(|p| p.name == "main")
+        .unwrap();
+    let devices_before: Vec<String> = h.config().devices.into_iter().map(|d| d.id).collect();
+
+    h.engine
+        .set_up(Setup {
+            profile: "work".into(),
+            key: "free".into(),
+            language: "de".into(),
+            output: "speakers".into(),
+            speech: None,
+        })
+        .await
+        .unwrap();
+
+    let cfg = h.config();
+    assert_eq!(cfg.last_profile.as_deref(), Some("work"));
+    let main_after = cfg.profiles.iter().find(|p| p.name == "main").unwrap();
+    assert_eq!(main_after, &main_before);
+    let work = cfg.profiles.iter().find(|p| p.name == "work").unwrap();
+    assert_eq!(work.directions.len(), 1);
+    assert_eq!(work.directions[0].id, "listen");
+    assert_eq!(work.directions[0].input, "lt_listen");
+    assert_eq!(work.directions[0].output.as_deref(), Some("speakers"));
+    assert_eq!(work.directions[0].target_language, "de");
+    assert_eq!(work.directions[0].key, "free");
+    let devices_after: Vec<String> = cfg.devices.iter().map(|d| d.id.clone()).collect();
+    assert_eq!(devices_after, devices_before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn set_up_keeps_speak_key_unless_shared_with_listen_or_empty() {
+    use lt_core::api::{Setup, Speech};
+
+    let h = Harness::new(Some(CONFIG));
+    h.devices.foreign("headset", EndpointKind::Sink);
+    h.devices.foreign("mic", EndpointKind::Source);
+
+    // Initial setup gives `paid` to both `listen` and `speak`.
+    h.engine
+        .set_up(Setup {
+            profile: "main".into(),
+            key: "paid".into(),
+            language: "ru".into(),
+            output: "headset".into(),
+            speech: Some(Speech {
+                language: "en".into(),
+                microphone: "mic".into(),
+                passthrough: None,
+            }),
+        })
+        .await
+        .unwrap();
+
+    // When `speak` used the same key as `listen`, it follows the new key.
+    h.engine
+        .set_up(Setup {
+            profile: "main".into(),
+            key: "free".into(),
+            language: "ru".into(),
+            output: "headset".into(),
+            speech: Some(Speech {
+                language: "en".into(),
+                microphone: "mic".into(),
+                passthrough: None,
+            }),
+        })
+        .await
+        .unwrap();
+    let main = h
+        .config()
+        .profiles
+        .into_iter()
+        .find(|p| p.name == "main")
+        .unwrap();
+    assert_eq!(main.directions[0].key, "free");
+    assert_eq!(main.directions[1].key, "free");
+
+    // Different tiers: `listen` uses `paid` and `speak` uses `free`, both with values.
+    let mut edited = main;
+    edited.directions[0].key = "paid".into();
+    h.engine.update_profile(edited).await.unwrap();
+
+    h.engine
+        .set_up(Setup {
+            profile: "main".into(),
+            key: "paid".into(),
+            language: "ru".into(),
+            output: "headset".into(),
+            speech: Some(Speech {
+                language: "en".into(),
+                microphone: "mic".into(),
+                passthrough: None,
+            }),
+        })
+        .await
+        .unwrap();
+    let main = h
+        .config()
+        .profiles
+        .into_iter()
+        .find(|p| p.name == "main")
+        .unwrap();
+    assert_eq!(main.directions[0].key, "paid");
+    assert_eq!(main.directions[1].key, "free");
+
+    // When `speak`'s key cannot be read now, it is not treated as empty and stays `free`.
+    h.secrets.fail_get.store(true, Ordering::SeqCst);
+    h.engine
+        .set_up(Setup {
+            profile: "main".into(),
+            key: "paid".into(),
+            language: "ru".into(),
+            output: "headset".into(),
+            speech: Some(Speech {
+                language: "en".into(),
+                microphone: "mic".into(),
+                passthrough: None,
+            }),
+        })
+        .await
+        .unwrap();
+    h.secrets.fail_get.store(false, Ordering::SeqCst);
+    let main = h
+        .config()
+        .profiles
+        .into_iter()
+        .find(|p| p.name == "main")
+        .unwrap();
+    assert_eq!(main.directions[1].key, "free");
+
+    // When `speak`'s key has no value, `speak` follows the chosen key.
+    lock(&h.secrets.env).remove("FREE");
+    h.engine
+        .set_up(Setup {
+            profile: "main".into(),
+            key: "paid".into(),
+            language: "ru".into(),
+            output: "headset".into(),
+            speech: Some(Speech {
+                language: "en".into(),
+                microphone: "mic".into(),
+                passthrough: None,
+            }),
+        })
+        .await
+        .unwrap();
+    let main = h
+        .config()
+        .profiles
+        .into_iter()
+        .find(|p| p.name == "main")
+        .unwrap();
+    assert_eq!(main.directions[1].key, "paid");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn set_up_speech_passthrough_choice_on_creation_and_update() {
+    use lt_core::api::{Setup, Speech};
+
+    let h = Harness::new(Some(CONFIG));
+    h.devices.foreign("headset", EndpointKind::Sink);
+    h.devices.foreign("mic", EndpointKind::Source);
+
+    // Declined on creation: `lt_speak` is created without passthrough and no loopback is made.
+    h.engine
+        .set_up(Setup {
+            profile: "main".into(),
+            key: "paid".into(),
+            language: "ru".into(),
+            output: "headset".into(),
+            speech: Some(Speech {
+                language: "en".into(),
+                microphone: "mic".into(),
+                passthrough: Some(false),
+            }),
+        })
+        .await
+        .unwrap();
+    assert_eq!(h.config().device("lt_speak").unwrap().passthrough, None);
+    let made = lock(&h.devices.loopbacks_made).clone();
+    assert_eq!(
+        made,
+        ["lt_listen"],
+        "the voice never passes, not even briefly"
+    );
+
+    // Explicit `Some(true)` enables passthrough on an existing `lt_speak`.
+    h.engine
+        .set_up(Setup {
+            profile: "main".into(),
+            key: "paid".into(),
+            language: "ru".into(),
+            output: "headset".into(),
+            speech: Some(Speech {
+                language: "en".into(),
+                microphone: "mic".into(),
+                passthrough: Some(true),
+            }),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        h.config()
+            .device("lt_speak")
+            .unwrap()
+            .passthrough
+            .as_deref(),
+        Some("mic")
+    );
+    assert!(lock(&h.devices.loopbacks).contains_key("lt_speak"));
+
+    // Explicit `Some(false)` turns passthrough off on an existing `lt_speak`.
+    h.engine
+        .set_up(Setup {
+            profile: "main".into(),
+            key: "paid".into(),
+            language: "ru".into(),
+            output: "headset".into(),
+            speech: Some(Speech {
+                language: "en".into(),
+                microphone: "mic".into(),
+                passthrough: Some(false),
+            }),
+        })
+        .await
+        .unwrap();
+    assert_eq!(h.config().device("lt_speak").unwrap().passthrough, None);
+    assert!(!lock(&h.devices.loopbacks).contains_key("lt_speak"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn setup_rules_needs_setup_find_working_key_and_key_for_paste() {
+    use lt_core::api::{KeyInfo, KeyTarget, KeyTargetError};
+    use lt_core::config::Tier;
+    use lt_core::ports::Origin;
+    use lt_core::provider::{ProviderError, ProviderErrorKind};
+
+    // needs_setup: empty config -> true; disabled direction with valued key -> false;
+    // unreadable secret store -> false; direction with empty key -> true.
+    let empty = Harness::new(None);
+    assert!(empty.engine.needs_setup().await.unwrap());
+
+    let h = Harness::new(Some(CONFIG));
+    assert!(!h.engine.needs_setup().await.unwrap());
+    h.engine
+        .set_direction_enabled("video", "tv", false)
+        .await
+        .unwrap();
+    assert!(!h.engine.needs_setup().await.unwrap());
+    h.secrets.fail_get.store(true, Ordering::SeqCst);
+    assert!(!h.engine.needs_setup().await.unwrap());
+    h.secrets.fail_get.store(false, Ordering::SeqCst);
+    lock(&h.secrets.env).remove("PAID");
+    assert!(h.engine.needs_setup().await.unwrap());
+
+    // find_working_key: prefers `preferred`, skips rejected, returns unchecked on non-rejection.
+    lock(&h.secrets.env).insert("PAID".into(), "paid-val".into());
+    lock(&h.secrets.env).insert("FREE".into(), "free-val".into());
+    let keys = h.engine.keys().await.unwrap();
+    let found = h
+        .engine
+        .find_working_key(&keys, Some("free"))
+        .await
+        .unwrap();
+    assert_eq!(found.name, "free");
+    assert_eq!(found.provider, "p");
+    assert_eq!(found.tier, Tier::Free);
+    assert_eq!(found.unchecked, None);
+
+    // Rejected preferred key falls through to the next stored key.
+    lock(&h.secrets.env).insert("FREE".into(), "bad".into());
+    let found = h
+        .engine
+        .find_working_key(&keys, Some("free"))
+        .await
+        .unwrap();
+    assert_eq!(found.name, "paid");
+    assert_eq!(found.unchecked, None);
+
+    // Non-rejection failure (e.g. network) returns unchecked with reason.
+    let net_err = ProviderError::new(ProviderErrorKind::Network, "offline");
+    *lock(&h.kind.verify_error) = Some(net_err.clone());
+    let found = h
+        .engine
+        .find_working_key(&keys, Some("paid"))
+        .await
+        .unwrap();
+    assert_eq!(found.name, "paid");
+    assert_eq!(found.unchecked, Some(net_err));
+    *lock(&h.kind.verify_error) = None;
+
+    // All rejected -> None.
+    lock(&h.secrets.env).insert("PAID".into(), "bad".into());
+    assert!(h.engine.find_working_key(&keys, None).await.is_none());
+
+    // key_for_paste: existing approved, missing tier, unapproved, unreadable.
+    let key =
+        |name: &str, tier: Tier, value: Result<Option<(Origin, usize)>, String>, approved: bool| {
+            KeyInfo {
+                name: name.into(),
+                provider: "p".into(),
+                tier,
+                env_var: Some("ENV".into()),
+                value,
+                approved,
+                warning: None,
+            }
+        };
+    let ok_existing =
+        crate::key_for_paste(&[key("my_free", Tier::Free, Ok(None), true)], Tier::Free);
+    assert_eq!(
+        ok_existing,
+        Ok(KeyTarget {
+            name: "my_free".into(),
+            provider: "p".into(),
+            tier: Tier::Free,
+            env_var: Some("ENV".into()),
+            replace: true,
+        })
+    );
+    assert_eq!(
+        crate::key_for_paste(&[], Tier::Paid),
+        Ok(KeyTarget {
+            name: "paid".into(),
+            provider: "gemini".into(),
+            tier: Tier::Paid,
+            env_var: None,
+            replace: false,
+        })
+    );
+    assert_eq!(
+        crate::key_for_paste(
+            &[key(
+                "paid",
+                Tier::Paid,
+                Ok(Some((Origin::SecretStore, 8))),
+                false
+            )],
+            Tier::Paid,
+        ),
+        Err(KeyTargetError::NotApproved {
+            name: "paid".into(),
+            provider: "p".into(),
+        })
+    );
+    assert_eq!(
+        crate::key_for_paste(
+            &[key("paid", Tier::Paid, Err("locked".into()), true)],
+            Tier::Paid,
+        ),
+        Err(KeyTargetError::Unreadable {
+            name: "paid".into(),
+            error: "locked".into(),
+        })
+    );
+}
+
+/// A setup of `profile` with speech into `en` and the passthrough choice `passthrough`.
+fn speech_setup(profile: &str, passthrough: Option<bool>) -> lt_core::api::Setup {
+    lt_core::api::Setup {
+        profile: profile.into(),
+        key: "paid".into(),
+        language: "ru".into(),
+        output: "headset".into(),
+        speech: Some(lt_core::api::Speech {
+            language: "en".into(),
+            microphone: "mic".into(),
+            passthrough,
+        }),
+    }
+}
+
+fn setup_harness() -> Harness {
+    let h = Harness::new(Some(CONFIG));
+    h.devices.foreign("headset", EndpointKind::Sink);
+    h.devices.foreign("speakers", EndpointKind::Sink);
+    h.devices.foreign("mic", EndpointKind::Source);
+    h
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn set_up_declined_voice_removes_a_leftover_loopback() {
+    let h = setup_harness();
+    h.engine
+        .set_up(speech_setup("main", Some(true)))
+        .await
+        .unwrap();
+    let leftover = lock(&h.devices.loopbacks).remove("lt_speak").unwrap();
+    h.engine.remove_passthrough("lt_speak").await.unwrap();
+    lock(&h.devices.loopbacks).insert("lt_speak".into(), leftover);
+
+    h.engine
+        .set_up(speech_setup("main", Some(false)))
+        .await
+        .unwrap();
+    assert!(!lock(&h.devices.loopbacks).contains_key("lt_speak"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refused_set_up_changes_neither_config_nor_devices() {
+    let h = setup_harness();
+    h.engine
+        .set_up(speech_setup("main", Some(false)))
+        .await
+        .unwrap();
+    let config = h.config();
+    let made = lock(&h.devices.loopbacks_made).clone();
+
+    for (profile, language) in [("", "de"), ("work", "")] {
+        let mut refused = speech_setup(profile, Some(true));
+        refused.output = "speakers".into();
+        refused.language = language.into();
+        let err = h.engine.set_up(refused).await.unwrap_err();
+        assert!(matches!(err, ApiError::Invalid(_)), "{err:?}");
+        assert_eq!(h.config(), config, "`{profile}` `{language}`");
+        assert_eq!(*lock(&h.devices.loopbacks_made), made);
+    }
+
+    // The same on an empty config: no device is left behind.
+    let h = Harness::new(None);
+    h.devices.foreign("headset", EndpointKind::Sink);
+    h.devices.foreign("mic", EndpointKind::Source);
+    let live = h.devices.names();
+    h.engine.set_up(speech_setup("", None)).await.unwrap_err();
+    assert_eq!(h.devices.names(), live);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn set_up_second_profile_speaks_through_the_same_microphone() {
+    let h = setup_harness();
+    h.engine.set_up(speech_setup("main", None)).await.unwrap();
+    let before = h.config();
+    h.engine.set_up(speech_setup("work", None)).await.unwrap();
+    let after = h.config();
+    assert_eq!(after.devices, before.devices);
+    let profile = |name: &str| after.profiles.iter().find(|p| p.name == name).unwrap();
+    assert_eq!(profile("work").directions, profile("main").directions);
+    assert_eq!(
+        before.profiles.iter().find(|p| p.name == "main"),
+        Some(profile("main"))
+    );
 }

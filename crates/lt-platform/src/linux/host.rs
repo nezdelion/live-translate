@@ -6,12 +6,16 @@ use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use lt_core::ports::{Guard, HostError, HostServices, RunInfo, RunLease, WriteOutcome};
 
 const RUN_LOCK: &str = "run.lock";
 const RUN_INFO: &str = "run.json";
 const STATE_LOCK: &str = "state.lock";
+
+/// How long taking the run lease outwaits `active_run` calls, which hold its lock for a moment.
+const PROBE_WAIT: Duration = Duration::from_millis(100);
 
 pub struct LinuxHost {
     /// `$XDG_RUNTIME_DIR`; `None` makes every lease and lock operation fail.
@@ -23,8 +27,8 @@ impl LinuxHost {
         Self { runtime_dir }
     }
 
-    /// The app's runtime directory, created with mode 0700.
-    fn dir(&self) -> Result<PathBuf, HostError> {
+    /// The app's runtime directory, which may not exist yet.
+    fn path(&self) -> Result<PathBuf, HostError> {
         let base = self.runtime_dir.as_ref().ok_or_else(|| {
             HostError::Failed(
                 "XDG_RUNTIME_DIR is not set: translation runs and changes to devices, keys and \
@@ -32,7 +36,12 @@ impl LinuxHost {
                     .into(),
             )
         })?;
-        let dir = base.join("live-translate");
+        Ok(base.join("live-translate"))
+    }
+
+    /// The app's runtime directory, created with mode 0700.
+    fn dir(&self) -> Result<PathBuf, HostError> {
+        let dir = self.path()?;
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -77,22 +86,34 @@ impl HostServices for LinuxHost {
         let dir = self.dir()?;
         let path = dir.join(RUN_LOCK);
         let file = open_lock(&path)?;
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
-                return Err(HostError::RunElsewhere(read_info(&dir)?));
+        let deadline = Instant::now() + PROBE_WAIT;
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(TryLockError::WouldBlock) => {
+                    return Err(HostError::RunElsewhere(read_info(&dir)?));
+                }
+                Err(TryLockError::Error(e)) => return Err(failed(&path, &e)),
             }
-            Err(TryLockError::Error(e)) => return Err(failed(&path, &e)),
         }
         write_info(&dir, info)?;
         Ok(Box::new(Lease { lock: file, dir }))
     }
 
     fn active_run(&self) -> Result<Option<RunInfo>, HostError> {
-        let dir = self.dir()?;
+        let dir = self.path()?;
         let path = dir.join(RUN_LOCK);
-        let file = open_lock(&path)?;
-        match file.try_lock() {
+        let file = match File::open(&path) {
+            Ok(file) => file,
+            // No run has ever taken the lease.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(failed(&path, &e)),
+        };
+        // Shared, so that simultaneous checks do not take each other for a run.
+        match file.try_lock_shared() {
             // Free lock: any `run.json` is stale.
             Ok(()) => {
                 unlock(&file);
@@ -244,6 +265,32 @@ mod tests {
         drop(host.acquire_run_lease(&info(10)).unwrap());
         assert!(tmp.path().join("live-translate/run.json").exists());
         assert_eq!(host.active_run(), Ok(None));
+    }
+
+    #[test]
+    fn a_check_for_a_run_creates_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = LinuxHost::new(Some(tmp.path().into()));
+        assert_eq!(host.active_run(), Ok(None));
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_check_for_a_run_neither_looks_like_one_nor_refuses_the_lease() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = LinuxHost::new(Some(tmp.path().into()));
+        drop(host.acquire_run_lease(&info(1)).unwrap());
+        // What `active_run` holds in the middle of a check.
+        let check = open_lock(&tmp.path().join("live-translate/run.lock")).unwrap();
+        check.try_lock_shared().unwrap();
+        assert_eq!(host.active_run(), Ok(None));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(PROBE_WAIT / 5);
+                unlock(&check);
+            });
+            assert!(host.acquire_run_lease(&info(1)).is_ok());
+        });
     }
 
     #[test]

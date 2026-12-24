@@ -1,0 +1,75 @@
+import { Button, Palette } from "std-widgets.slint";
+import {
+    AddState, AppState, ConnectState, MainState, Page, SettingsState, T, WizardState,
+} from "model.slint";
+import { Banner, Muted, Title } from "widgets.slint";
+import { MainPage } from "main.slint";
+import { AddPage, ConnectPage } from "add.slint";
+import { WizardPage } from "wizard.slint";
+import { SettingsPage } from "settings.slint";
+
+export { AddState, AppState, ConnectState, MainState, Palette, SettingsState, T, WizardState }
+
+component QuestionPage inherits VerticalLayout {
+    padding: 16px;
+    spacing: 10px;
+    alignment: center;
+    Title { text: AppState.question.title; horizontal-alignment: center; }
+    Muted { text: AppState.question.text; horizontal-alignment: center; }
+    FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                AppState.answer(false);
+                return accept;
+            }
+            reject
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            no := Button {
+                text: T.t("cancel");
+                clicked => { AppState.answer(false); }
+            }
+            Button {
+                text: AppState.question.action;
+                clicked => { AppState.answer(true); }
+            }
+        }
+    }
+    init => { no.focus(); }
+}
+
+export component AppWindow inherits Window {
+    in property <string> notice;
+    title: "Live Translate";
+    icon: @image-url("../icons/live-translate.svg");
+    min-width: 640px;
+    min-height: 480px;
+    preferred-width: 900px;
+    preferred-height: 640px;
+
+    VerticalLayout {
+        if root.notice != "" || AppState.voice-warning != "" || AppState.microphone-on: VerticalLayout {
+            padding: 16px;
+            padding-bottom: 0px;
+            spacing: 8px;
+            if root.notice != "": Muted { text: root.notice; }
+            if AppState.voice-warning != "": Banner { title: AppState.voice-warning; }
+            if AppState.microphone-on: Muted { text: T.t("microphone_on"); }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            // Hidden, not removed, by a question: what was typed stays.
+            Rectangle {
+                visible: AppState.question.action == "";
+                if AppState.page == Page.main: MainPage { }
+                if AppState.page == Page.add: AddPage { }
+                if AppState.page == Page.connect: ConnectPage { }
+                if AppState.page == Page.settings: SettingsPage { }
+                if AppState.page == Page.wizard: WizardPage { }
+            }
+            if AppState.question.action != "": QuestionPage { }
+        }
+    }
+}

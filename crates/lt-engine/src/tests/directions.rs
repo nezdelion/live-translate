@@ -117,8 +117,11 @@ async fn partial_start_mixed_devices_and_empty_enabled() {
     let run = h.engine.status().await.run.unwrap();
     assert_eq!(run.directions[0].direction, "broken");
     assert_eq!(run.directions[0].state, DirectionState::Error);
+    let error = run.directions[0].error.as_ref().unwrap();
+    assert!(error.message.contains("missing_sink"), "{error:?}");
     assert_eq!(run.directions[1].direction, "healthy");
     assert_ne!(run.directions[1].state, DirectionState::Error);
+    assert_eq!(run.directions[1].error, None);
     let evs = drain(&mut events);
     assert!(evs.iter().any(|e| matches!(
         &e.kind,

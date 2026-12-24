@@ -1042,16 +1042,21 @@ impl Actor {
                         .profile_directions
                         .iter()
                         .map(|d| {
-                            let state = match run.slots.get(&d.id) {
-                                Some(DirectionSlot::Off) | None => DirectionState::Off,
-                                Some(DirectionSlot::Starting { .. }) => DirectionState::Starting,
-                                Some(DirectionSlot::Running(r)) => r.shared.state(),
-                                Some(DirectionSlot::Error(_)) => DirectionState::Error,
+                            let (state, error) = match run.slots.get(&d.id) {
+                                Some(DirectionSlot::Off) | None => (DirectionState::Off, None),
+                                Some(DirectionSlot::Starting { .. }) => {
+                                    (DirectionState::Starting, None)
+                                }
+                                Some(DirectionSlot::Running(r)) => (r.shared.state(), None),
+                                Some(DirectionSlot::Error(fatal)) => {
+                                    (DirectionState::Error, Some(fatal.clone()))
+                                }
                             };
                             DirectionStatus {
                                 direction: d.id.clone(),
                                 state,
                                 usage: Self::direction_usage(run, &d.id),
+                                error,
                             }
                         })
                         .collect(),

@@ -1,0 +1,245 @@
+// What the screens show, prepared in `src/view`, and what they report back.
+
+export enum Page { main, add, connect, settings, wizard }
+
+export enum Tone { quiet, good, busy, bad }
+
+/// How the state of a row is drawn: as a dot or an icon alone or, for trouble, as a dot with the
+/// words below the line of the row.
+export enum Sign { dot, trouble, translating, waiting, no-app }
+
+/// A list to choose from.
+export struct Options {
+    names: [string],
+    index: int,
+}
+
+export struct Message {
+    title: string,
+    detail: string,
+    /// Of the button that helps; none when empty.
+    action: string,
+    can-hide: bool,
+}
+
+export global T {
+    /// The text with this name in the table of `src/texts.rs`.
+    pure callback t(name: string) -> string;
+    /// Indexes of the names that match what the user typed.
+    pure callback find(names: [string], typed: string) -> [int];
+}
+
+export struct Question {
+    title: string,
+    text: string,
+    /// Of the button that does it; no question when empty.
+    action: string,
+}
+
+export global AppState {
+    in property <Page> page;
+    in property <Question> question;
+    /// Shown on every page.
+    in property <string> voice-warning;
+    in property <bool> microphone-on;
+
+    callback open(page: Page);
+    /// The answer to the question.
+    callback answer(yes: bool);
+}
+
+export struct RowView {
+    id: string,
+    caption: string,
+    /// Read aloud for the controls of the row.
+    switch-label: string,
+    language-label: string,
+    more-label: string,
+    route: string,
+    language: Options,
+    /// Its code, for the narrow column of the row.
+    language-code: string,
+    enabled: bool,
+    saving: bool,
+    tone: Tone,
+    sign: Sign,
+    state: string,
+    hint: string,
+    action: string,
+    phrase: string,
+    problem: string,
+    detail: string,
+
+    expanded: bool,
+    has-device: bool,
+    device-label: string,
+    device: Options,
+    key: Options,
+    has-original: bool,
+    original-label: string,
+    original-volume: float,
+    /// Of the button that turns the original on; none when empty.
+    original-action: string,
+}
+
+export global MainState {
+    in property <Options> profiles;
+    in property <bool> several-profiles;
+    in property <Tone> tone;
+    in property <string> status;
+    in property <string> hint;
+    in property <string> button;
+    in property <bool> button-enabled;
+    in property <bool> has-profile;
+    in property <Message> problem;
+    in property <[RowView]> rows;
+    in property <string> cost;
+
+    callback press();
+    callback pick-profile(index: int);
+    callback problem-action();
+    callback problem-hide();
+    callback switch-row(id: string, on: bool);
+    callback pick-language(id: string, index: int);
+    callback pick-device(id: string, index: int);
+    callback pick-key(id: string, index: int);
+    callback row-action(id: string);
+    callback expand(id: string);
+    callback set-original(id: string, percent: float);
+    callback original-on(id: string);
+    callback remove(id: string);
+}
+
+export global AddState {
+    in property <bool> voice-offered;
+    in property <bool> voice;
+    in property <Options> language;
+    in property <string> device-label;
+    in property <Options> device;
+    in property <string> key-note;
+    in property <bool> can-add;
+    in property <bool> saving;
+    in property <string> error;
+    in property <string> error-detail;
+    /// What to pick in the application; the row was added when it is not empty.
+    in property <string> added;
+
+    callback pick-voice(voice: bool);
+    callback edit-name(name: string);
+    callback pick-language(index: int);
+    callback pick-device(index: int);
+    callback add();
+}
+
+export global ConnectState {
+    in property <[string]> steps;
+}
+
+export enum WizardStep { name, key, languages, output, finish }
+
+export global WizardState {
+    in property <WizardStep> step;
+    in property <bool> can-continue;
+    in property <bool> can-go-back;
+    in property <bool> saving;
+    in property <bool> stops-run;
+    in property <string> next;
+    in property <string> error;
+    in property <string> error-detail;
+
+    in property <string> profile;
+    in property <bool> name-taken;
+
+    in property <Tone> key-tone;
+    in property <string> key-text;
+    in property <string> key-detail;
+    in property <string> key-kind;
+    in property <bool> can-allow;
+    in property <bool> key-busy;
+    /// Where a pasted key is sent, unless that is the usual address.
+    in property <string> goes-to;
+    in property <bool> offers-keys;
+    in property <Options> keys;
+
+    in property <Options> my-language;
+    in property <bool> speech;
+    in property <Options> their-language;
+    in property <bool> has-microphones;
+    in property <Options> microphone;
+    in property <bool> searching;
+
+    in property <string> output-problem;
+    in property <string> output-detail;
+    in property <Options> output;
+    in property <bool> asks-fallback;
+    in property <bool> fallback;
+
+    in property <[string]> finish;
+    in property <string> warnings;
+
+    callback edit-name(name: string);
+    callback pick-key(index: int);
+    callback paste-key(paid: bool, value: string);
+    callback allow-key();
+    callback pick-my-language(index: int);
+    callback set-speech(on: bool);
+    callback pick-their-language(index: int);
+    callback pick-microphone(index: int);
+    callback pick-output(index: int);
+    callback set-fallback(on: bool);
+    callback search();
+    callback next-step();
+    callback back();
+    callback start();
+    callback close();
+}
+
+export struct ProfileView {
+    name: string,
+    delete-label: string,
+    deleting: bool,
+}
+
+export struct KeyView {
+    name: string,
+    /// Read aloud for the buttons.
+    check-label: string,
+    replace-label: string,
+    remove-label: string,
+    /// Free or paid, and whether it has a value.
+    status: string,
+    busy: bool,
+    tone: Tone,
+    result: string,
+    detail: string,
+    can-allow: bool,
+    goes-to: string,
+    replacing: bool,
+}
+
+export global SettingsState {
+    in property <[ProfileView]> profiles;
+    in property <string> profile-error;
+    in property <string> profile-detail;
+    in property <[KeyView]> keys;
+    in property <bool> can-add-key;
+    in property <string> goes-to;
+    in property <string> key-error;
+    in property <string> key-detail;
+    in property <bool> launch-at-login;
+    in property <bool> start-last;
+    in property <string> start-error;
+    in property <string> start-detail;
+
+    callback set-up-another();
+    callback delete-profile(name: string);
+    callback check-key(name: string);
+    callback allow-key(name: string);
+    callback expand-key(name: string);
+    callback replace-key(name: string, value: string);
+    callback remove-key(name: string);
+    callback edit-key-name(name: string);
+    callback add-key(paid: bool, value: string);
+    callback set-launch-at-login(on: bool);
+    callback set-start-last(on: bool);
+}

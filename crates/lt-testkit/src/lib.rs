@@ -101,6 +101,7 @@ pub struct FakeKind {
     /// Credential values seen by `verify`.
     pub verified: Mutex<Vec<String>>,
     pub verify_error: Mutex<Option<ProviderError>>,
+    verify_gate: Mutex<Option<OpenGate>>,
     pub voice_calls: AtomicUsize,
     pub voices_fail: AtomicBool,
     pub voices_error: Mutex<Option<ProviderError>>,
@@ -131,6 +132,7 @@ impl FakeKind {
             faults: Arc::new(SessionFaults::default()),
             verified: Mutex::new(Vec::new()),
             verify_error: Mutex::new(None),
+            verify_gate: Mutex::new(None),
             voice_calls: AtomicUsize::new(0),
             voices_fail: AtomicBool::new(false),
             voices_error: Mutex::new(None),
@@ -154,6 +156,14 @@ impl FakeKind {
         let (entered, wait) = oneshot::channel();
         let (release, gate) = oneshot::channel();
         *lock(&self.faults.send_gate) = Some((entered, gate));
+        (wait, release)
+    }
+
+    /// Holds the next key check once it has reached the provider.
+    pub fn gate_verify(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered, wait) = oneshot::channel();
+        let (release, gate) = oneshot::channel();
+        *lock(&self.verify_gate) = Some((entered, gate));
         (wait, release)
     }
 
@@ -321,6 +331,11 @@ impl ProviderKind for FakeKind {
 
     async fn verify(&self, _: &Provider, key: &Credential) -> Result<(), ProviderError> {
         lock(&self.verified).push(key.expose().to_owned());
+        let gate = lock(&self.verify_gate).take();
+        if let Some((entered, gate)) = gate {
+            let _ = entered.send(());
+            let _ = gate.await;
+        }
         if let Some(error) = lock(&self.verify_error).clone() {
             return Err(error);
         }
@@ -612,6 +627,8 @@ pub struct FakeLoopback {
 pub struct FakeDevices {
     pub live: Mutex<Vec<Endpoint>>,
     pub loopbacks: Mutex<HashMap<String, Vec<FakeLoopback>>>,
+    /// Device ids of every loopback ever made, including removed ones.
+    pub loopbacks_made: Mutex<Vec<String>>,
     pub clients: Mutex<HashMap<String, Vec<String>>>,
     pub default_sink: Mutex<Option<String>>,
     pub fail_default_sink: AtomicBool,
@@ -620,6 +637,10 @@ pub struct FakeDevices {
     pub persistence_dir: Mutex<Option<PathBuf>>,
     pub fail_persistence: AtomicBool,
     pub fail_create: AtomicBool,
+    /// Id of the device that cannot be removed.
+    pub fail_remove: Mutex<Option<String>>,
+    /// Observing fails, as without an audio server.
+    pub fail_observe: AtomicBool,
     pub fail_mic_source: AtomicBool,
     pub fail_loopback: AtomicBool,
     pub fail_set_volume: AtomicBool,
@@ -628,6 +649,9 @@ pub struct FakeDevices {
     pub set_volume_calls: Mutex<Vec<(String, f64)>>,
     set_volume_gate: Mutex<Option<OpenGate>>,
     create_gate: Mutex<Option<OpenGate>>,
+    /// How many times the devices were observed.
+    pub observed: AtomicUsize,
+    observe_gate: Mutex<Option<OpenGate>>,
 }
 
 impl FakeDevices {
@@ -661,6 +685,14 @@ impl FakeDevices {
         (wait, release)
     }
 
+    /// Holds the next `observe` call once it starts until the returned sender fires.
+    pub fn gate_observe(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered, wait) = oneshot::channel();
+        let (release, gate) = oneshot::channel();
+        *lock(&self.observe_gate) = Some((entered, gate));
+        (wait, release)
+    }
+
     /// Current linear volume of `device_id`'s passthrough, if present.
     pub fn passthrough_volume(&self, device_id: &str) -> Option<f64> {
         lock(&self.loopbacks)
@@ -685,6 +717,15 @@ impl DeviceBackend for FakeDevices {
     }
 
     async fn observe(&self) -> Result<ObservedDevices, PlatformError> {
+        self.observed.fetch_add(1, Ordering::SeqCst);
+        let gate = lock(&self.observe_gate).take();
+        if let Some((entered, gate)) = gate {
+            let _ = entered.send(());
+            let _ = gate.await;
+        }
+        if self.fail_observe.load(Ordering::SeqCst) {
+            return Err(PlatformError::Failed("injected: no audio server".into()));
+        }
         let endpoints = lock(&self.live).clone();
         let mut passthroughs = Vec::new();
         for (device_id, list) in lock(&self.loopbacks).iter() {
@@ -767,11 +808,15 @@ impl DeviceBackend for FakeDevices {
                     link,
                 }],
             );
+            lock(&self.loopbacks_made).push(device.id.clone());
         }
         Ok(())
     }
 
     async fn remove(&self, id: &str) -> Result<bool, PlatformError> {
+        if lock(&self.fail_remove).as_deref() == Some(id) {
+            return Err(PlatformError::Failed("injected removal failure".into()));
+        }
         let removed_lb = lock(&self.loopbacks).remove(id).is_some();
         let mut live = lock(&self.live);
         if live.iter().any(|e| e.name == id && e.managed.is_none()) {
@@ -863,11 +908,6 @@ impl PassthroughControl for FakeDevices {
                 }
                 continue;
             };
-            if self.fail_loopback.load(Ordering::SeqCst) {
-                return Err(PlatformError::Failed(
-                    "injected passthrough loopback failure".into(),
-                ));
-            }
             let link = self.link_for(target);
             let mut loopbacks = lock(&self.loopbacks);
             if let Some(existing) = loopbacks.get(&device.id)
@@ -875,6 +915,12 @@ impl PassthroughControl for FakeDevices {
                 && existing[0].target == *target
             {
                 continue;
+            }
+            // Like the real one, only a loopback that has to be made can fail.
+            if self.fail_loopback.load(Ordering::SeqCst) {
+                return Err(PlatformError::Failed(
+                    "injected passthrough loopback failure".into(),
+                ));
             }
             loopbacks.insert(
                 device.id.clone(),
@@ -884,6 +930,7 @@ impl PassthroughControl for FakeDevices {
                     link,
                 }],
             );
+            lock(&self.loopbacks_made).push(device.id.clone());
             changed.push(device.id.clone());
         }
         Ok(changed)

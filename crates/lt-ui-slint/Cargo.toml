@@ -1,0 +1,46 @@
+[package]
+name = "lt-ui-slint"
+description = "Tray app and window (Slint)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+lt-engine.workspace = true
+lt-bootstrap.workspace = true
+# Without the default `system-tray` feature: the tray is `ksni` (see `tray/`).
+slint = { version = "~1.19", default-features = false, features = [
+    "std",
+    "backend-winit",
+    "renderer-femtovg",
+    "renderer-software",
+    "accessibility",
+    "compat-1-2",
+    "unstable-winit-030",
+] }
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+# 4.19 moved to zbus 6; 4.18 shares zbus 5 (async-io) with keyring, ksni and accesskit.
+notify-rust = "~4.18"
+interprocess = { version = "2.4", features = ["tokio"] }
+toml_edit = "0.25"
+futures-util.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "io-util"] }
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[build-dependencies]
+slint-build = "~1.19"
+
+[dev-dependencies]
+i-slint-backend-testing = "~1.19"
+lt-testkit.workspace = true
+tempfile = "3"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "test-util"] }
+
+[[bin]]
+name = "live-translate"
+path = "src/main.rs"
+
+[lints]
+workspace = true

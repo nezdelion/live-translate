@@ -4,15 +4,52 @@ Desktop app that captures audio from a virtual device (or a microphone), transla
 Gemini Live Translate and plays the translated speech to an output device or a virtual
 microphone. Supports two directions at once for calls.
 
-## Usage
+There are two programs over one engine and one set of settings: `live-translate`, an app with
+a window and a tray icon, and `lt`, a command line for scripts and fine tuning.
 
-Start with the guided setup:
+## The app
+
+Install it (see [Development setup](#development-setup) for the packages a build needs):
 
 ```sh
+cargo install --locked --path crates/lt-ui-slint
+live-translate --install-desktop
+```
+
+The second command adds Live Translate to the application menu, with its icon. Run it again if
+you move the program.
+
+Open Live Translate from the menu. The first start asks a few questions:
+
+1. **Key.** Google Gemini translates the speech and needs a key. **Get key** opens the page
+   where you create one; paste it into the field and press **Save and check**.
+2. **Languages.** The language you want to hear and, if others should hear you translated,
+   their language and your microphone.
+3. **Output.** Your speakers or headphones. Use headphones in calls, otherwise the microphone
+   picks up the translation.
+
+The last step tells what to choose in your player or messenger: `LT · App sound` as the
+speaker and, for your own speech, `LT · Translated mic` as the microphone. Then press
+**Start translation**.
+
+The main window has a row for every translation: what is translated, where it plays and
+whether it works. **Options** of a row has its device, key and the volume of the original.
+**Add translation** adds another app, for example a TV, without stopping a call. **How to
+connect apps** repeats what to choose where. **Settings** has keys, profiles (sets of
+translations) and what happens at login.
+
+Closing the window leaves the app and a running translation in the tray; quit from the menu of
+the icon. On a desktop without a tray, such as GNOME without an extension for it, closing the
+window quits the app. The window is in Russian or English, after the locale of the system.
+
+## Usage of `lt`
+
+```sh
+cargo install --locked --path crates/lt-cli
 lt setup
 ```
 
-It asks for your Gemini API key (or reuses a working one), your language, and optionally
+`lt setup` asks for your Gemini API key (or reuses a working one), your language, and optionally
 whether to translate your own speech, creates persistent virtual devices (`LT · App sound`
 and, if needed, `LT · Translated mic`) with passthrough and profile `main`, shows what to
 pick in your player or messenger, and offers to start. Running `lt run` in a terminal before
@@ -236,6 +273,7 @@ The harness is the dev-only crate `lt-e2e` (see its crate docs); the tests are i
 | `lt-engine`    | Engine actor: runs directions, config store, run lease, command/event API |
 | `lt-bootstrap` | Composition root: builds concrete backends, registers provider kinds     |
 | `lt-cli`       | `lt` command-line frontend                                               |
+| `lt-ui-slint`  | `live-translate`: window and tray icon                                   |
 | `lt-testkit`   | Fake adapters for tests (dev-dependency only)                            |
 | `lt-e2e`       | End-to-end harness: sandbox, private audio server and keyring, fake provider, audio checks (dev-dependency only) |
 
@@ -244,7 +282,7 @@ The harness is the dev-only crate `lt-e2e` (see its crate docs); the tests are i
 - `lt-core` depends on no other crate of ours and on no I/O crates.
 - `lt-dsp`, `lt-gemini`, `lt-platform`, `lt-secrets` and `lt-engine` depend on `lt-core` only.
 - `lt-bootstrap` depends on all adapters and the engine.
-- Frontends (`lt-cli`, later the tray UI) depend on `lt-engine` and `lt-bootstrap` only.
+- Frontends (`lt-cli`, `lt-ui-slint`) depend on `lt-engine` and `lt-bootstrap` only.
 
 The rule is enforced by `crates/lt-bootstrap/tests/dependency_rule.rs`.
 `lt-e2e` may only be a dev-dependency. `unsafe` code is denied everywhere except

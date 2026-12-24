@@ -86,6 +86,25 @@ impl Locations {
     }
 }
 
+/// The language of the system locale, for example `de`.
+pub fn locale_language() -> Option<String> {
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        let Ok(raw) = std::env::var(var) else {
+            continue;
+        };
+        let code = raw
+            .split(['.', '@', '_', '-'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if !code.is_empty() && code != "c" && code != "posix" {
+            return Some(code);
+        }
+    }
+    None
+}
+
 /// Builds the engine on the platform backends. Needs a tokio runtime; opens no device,
 /// file or connection until a command needs it.
 pub fn engine(locations: &Locations) -> Result<EngineHandle, String> {

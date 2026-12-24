@@ -102,6 +102,7 @@ fn describe(
         devices,
         orphans,
         default_sink,
+        other_run: other_run.cloned(),
     }
 }
 
@@ -117,12 +118,7 @@ fn foreign_run(ctx: &Ctx) -> Option<RunInfo> {
 pub(crate) fn list(ctx: &Ctx) -> Result<DeviceList, ApiError> {
     let config = ctx.store.config()?;
     let observed = wait(ctx.devices.observe()).map_err(|e| platform(&e))?;
-    let other = if config.devices.iter().any(|d| d.passthrough.is_some()) {
-        foreign_run(ctx)
-    } else {
-        None
-    };
-    Ok(describe(ctx, &config, observed, other.as_ref()))
+    Ok(describe(ctx, &config, observed, foreign_run(ctx).as_ref()))
 }
 
 /// Regenerates the persistence file from the config and reports orphans.
@@ -566,6 +562,7 @@ pub(crate) fn edit_passthrough(
 
 /// Restores every managed passthrough stream to 100% under the state lock when no run is
 /// active (an unreadable run lease counts as active and changes nothing). Creates no files.
+/// Returns the first failure after trying them all.
 pub(crate) fn restore_passthrough(ctx: &Ctx) -> Result<(), ApiError> {
     let _guard = ctx.store.host.state_lock().map_err(host_error)?;
     match ctx.store.host.active_run() {
@@ -573,13 +570,13 @@ pub(crate) fn restore_passthrough(ctx: &Ctx) -> Result<(), ApiError> {
         // Active run (here or in another process) or unreadable lease: touch nothing.
         Ok(Some(_)) | Err(_) => return Ok(()),
     }
-    let Ok(volumes) = wait(ctx.passthrough.get_volumes()) else {
-        return Ok(());
-    };
+    let volumes = wait(ctx.passthrough.get_volumes()).map_err(|e| platform(&e))?;
+    let mut result = Ok(());
     for (id, vol) in volumes {
         if (vol - 1.0).abs() > VOLUME_TOLERANCE {
-            let _ = wait(ctx.passthrough.set_volume(&id, 1.0));
+            let restored = wait(ctx.passthrough.set_volume(&id, 1.0));
+            result = result.and(restored.map_err(|e| platform(&e)));
         }
     }
-    Ok(())
+    result
 }

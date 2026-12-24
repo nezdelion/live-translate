@@ -1,0 +1,93 @@
+import { Button, LineEdit } from "std-widgets.slint";
+import { LanguageField } from "language.slint";
+import { AddState, AppState, ConnectState, Page, T } from "model.slint";
+import { Card, Either, Failure, Field, Line, Muted, PageTitle, Scroll, Title } from "widgets.slint";
+
+export component AddPage inherits VerticalLayout {
+    padding: 16px;
+    spacing: 10px;
+
+    if AddState.added != "": VerticalLayout {
+        alignment: start;
+        spacing: 10px;
+        Title { text: T.t("added"); }
+        Text { text: AddState.added; font-size: 15px; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: start;
+            Button {
+                text: T.t("done");
+                primary: true;
+                clicked => { AppState.open(Page.main); }
+            }
+        }
+    }
+    if AddState.added == "": Scroll {
+        Title { text: T.t("add_translation"); }
+        if AddState.voice-offered: Line {
+            label: T.t("what_to_translate");
+            Either {
+                label: T.t("what_to_translate");
+                first: T.t("sound_of_app");
+                second: T.t("my_voice");
+                is-second: AddState.voice;
+                changed-to-second(yes) => { AddState.pick-voice(yes); }
+            }
+        }
+        if !AddState.voice: Line {
+            label: T.t("app_name");
+            LineEdit {
+                accessible-label: T.t("app_name");
+                placeholder-text: T.t("app_name_example");
+                enabled: !AddState.saving;
+                edited(name) => { AddState.edit-name(name); }
+            }
+        }
+        LanguageField {
+            label: T.t("language");
+            options: AddState.language;
+            enabled: !AddState.saving;
+            picked(i) => { AddState.pick-language(i); }
+        }
+        Field {
+            label: AddState.device-label;
+            options: AddState.device;
+            enabled: !AddState.saving;
+            picked(i) => { AddState.pick-device(i); }
+        }
+        Muted { text: AddState.key-note; }
+        if AddState.error != "": Failure {
+            text: AddState.error;
+            detail: AddState.error-detail;
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Button {
+                text: AddState.saving ? T.t("adding") : T.t("add");
+                primary: true;
+                enabled: AddState.can-add;
+                clicked => { AddState.add(); }
+            }
+            Button {
+                text: T.t("cancel");
+                enabled: !AddState.saving;
+                clicked => { AppState.open(Page.main); }
+            }
+        }
+    }
+}
+
+export component ConnectPage inherits VerticalLayout {
+    padding: 16px;
+    spacing: 10px;
+    PageTitle { title: T.t("connect_apps"); }
+    Scroll {
+        for step in ConnectState.steps: Card {
+            VerticalLayout {
+                padding: 10px;
+                Text { text: step; font-size: 15px; wrap: word-wrap; }
+            }
+        }
+        Muted { text: T.t("normal_sound"); }
+    }
+}
