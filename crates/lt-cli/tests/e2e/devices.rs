@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use lt_e2e::fake::Script;
-use lt_e2e::{AudioServer, PERSISTENCE, Sandbox, Signal};
+use lt_e2e::{AudioServer, PERSISTENCE, RATE, Sandbox, Signal, analysis};
 
 use crate::{VIDEO_PROFILE, sandbox, video_with};
 
@@ -378,4 +378,45 @@ fn speaker_clients_list_external_player_and_skip_active_run() {
     drop(player);
     lt.interrupt();
     lt.wait(10 * SECOND).expect_code(0);
+}
+
+/// The desktop's volume control of a virtual device must not starve what listens to it.
+#[test]
+#[ignore = "end-to-end: run with scripts/e2e"]
+fn the_volume_of_a_virtual_sink_does_not_change_what_is_captured() {
+    let sb = sandbox();
+    let audio = AudioServer::start(&sb);
+    sb.lt(&["devices", "add-speaker", "e2e_in"])
+        .run()
+        .expect_code(0);
+    sb.lt(&["devices", "add-mic", "e2e_mic"])
+        .run()
+        .expect_code(0);
+    let wav = sb.path("tmp/tone.wav");
+    Signal::new().tone(300.0, 2.0).write_wav(&wav);
+
+    for (sink, captured) in [("e2e_in", "e2e_in"), ("e2e_mic_play", "e2e_mic")] {
+        let level = |volume: &str, mute: &str| {
+            audio.pactl(&["set-sink-volume", sink, volume]);
+            audio.pactl(&["set-sink-mute", sink, mute]);
+            let mut recorder = audio.record(captured);
+            recorder.wait_linked(5 * SECOND);
+            let mut player = audio.play(sink, &wav);
+            let start = player.wait_linked(5 * SECOND);
+            player.wait(10 * SECOND).expect_code(0);
+            let recording = recorder.stop();
+            let from = start + Duration::from_millis(400);
+            let tone = recording.span(from, from + SECOND).unwrap();
+            analysis::level(tone, RATE, 300.0)
+        };
+        let full = level("100%", "0");
+        assert!(full > 0.0, "{sink}: nothing captured at full volume");
+        for (volume, mute) in [("10%", "0"), ("100%", "1")] {
+            let ratio = level(volume, mute) / full;
+            assert!(
+                (0.9..=1.1).contains(&ratio),
+                "{sink} at {volume}, mute {mute}: captured at {ratio:.3} of the full level"
+            );
+        }
+    }
 }
