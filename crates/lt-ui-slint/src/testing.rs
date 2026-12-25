@@ -149,7 +149,8 @@ pub fn in_child(scenario: impl FnOnce(&Path)) -> Exited {
     }
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
         .args([
             std::thread::current().name().unwrap(),
             "--exact",
@@ -170,9 +171,11 @@ pub fn in_child(scenario: impl FnOnce(&Path)) -> Exited {
             "DBUS_SESSION_BUS_ADDRESS",
             format!("unix:path={}/no-bus", root.display()),
         )
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stdout(Stdio::piped());
+    // Windows itself needs it to load its libraries.
+    #[cfg(windows)]
+    command.env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
+    let mut child = command.spawn().unwrap();
     let mut quit = None;
     let mut output = String::new();
     for line in BufReader::new(child.stdout.take().unwrap()).lines() {

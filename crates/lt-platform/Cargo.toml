@@ -1,6 +1,6 @@
 [package]
 name = "lt-platform"
-description = "Audio and virtual device backends (Linux: PipeWire)"
+description = "Audio and virtual device backends (Linux: PipeWire, Windows: WASAPI)"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
@@ -17,6 +17,10 @@ tracing.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 pipewire = { version = "0.10", features = ["v0_3_49"] }
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.28"
+windows = { version = "0.62.2", features = ["Win32_Globalization", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 tempfile = "3"

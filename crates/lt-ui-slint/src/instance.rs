@@ -1,5 +1,5 @@
 //! Single instance per user: an exclusive lock held for the process lifetime decides the
-//! owner; a local socket next to it carries `show-window` from later launches.
+//! owner; a local socket next to it, on Windows a named pipe, carries `show-window` from later launches.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::future::Future;
@@ -20,6 +20,7 @@ use crate::desktop::{APP_ID, home_dir};
 pub const CLIENT_DEADLINE: Duration = Duration::from_secs(2);
 
 const LOCK: &str = "ui.lock";
+#[cfg(unix)]
 const SOCKET: &str = "ui.sock";
 const SHOW: &str = "show-window";
 const OK: &str = "ok";
@@ -46,7 +47,11 @@ mod system {
     use std::fs::Permissions;
     use std::os::unix::fs::PermissionsExt;
 
-    use super::{Listener, Path, bind, fs, io};
+    use super::{Listener, Path, PathBuf, SOCKET, bind, fs, io};
+
+    pub fn socket(dir: &Path) -> PathBuf {
+        dir.join(SOCKET)
+    }
 
     pub fn create_private_dir(dir: &Path) -> io::Result<()> {
         fs::create_dir_all(dir)?;
@@ -68,7 +73,17 @@ mod system {
 /// The folders of a user are private already, and a pipe leaves no file.
 #[cfg(windows)]
 mod system {
-    use super::{Listener, Path, bind, fs, io};
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    use super::{APP_ID, Listener, Path, PathBuf, bind, fs, io};
+
+    /// Pipes have one flat space of names for all users: the name comes from `dir`, which is
+    /// in the profile of the user.
+    pub fn socket(dir: &Path) -> PathBuf {
+        let mut hasher = DefaultHasher::new();
+        dir.hash(&mut hasher);
+        format!(r"\\.\pipe\{APP_ID}-{:016x}", hasher.finish()).into()
+    }
 
     pub fn create_private_dir(dir: &Path) -> io::Result<()> {
         fs::create_dir_all(dir)
@@ -96,7 +111,7 @@ pub fn acquire(dir: &Path) -> io::Result<Option<Owner>> {
     match lock.try_lock() {
         Ok(()) => Ok(Some(Owner {
             _lock: lock,
-            socket: dir.join(SOCKET),
+            socket: system::socket(dir),
         })),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) => Err(e),
@@ -169,7 +184,7 @@ where
 /// Asks the instance owning `dir` to show its window; `Err` with the reason when
 /// it did not acknowledge by `deadline`.
 pub async fn activate(dir: &Path, deadline: Instant) -> Result<(), String> {
-    let socket = dir.join(SOCKET);
+    let socket = system::socket(dir);
     tokio::time::timeout_at(deadline, async {
         loop {
             match request(&socket).await {
@@ -318,8 +333,7 @@ mod tests {
         // A complete connection goes first in the listen backlog but never
         // terminates its line. Keep it open for the next launch's full deadline.
         let slow = Stream::connect(
-            temp.path()
-                .join(SOCKET)
+            system::socket(temp.path())
                 .to_fs_name::<GenericFilePath>()
                 .unwrap(),
         )

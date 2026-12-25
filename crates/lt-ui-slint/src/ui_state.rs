@@ -130,6 +130,9 @@ mod tests {
         assert_eq!(clamp((1000, 700), Some((600, 400))), (600, 400));
     }
 
+    // Windows refuses to replace a file that is just being replaced; the app itself saves one
+    // size at a time.
+    #[cfg(unix)]
     #[test]
     fn concurrent_saves_never_collide_on_temp_file_or_leave_leftovers() {
         let temp = tempfile::tempdir().unwrap();

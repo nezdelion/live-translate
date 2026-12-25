@@ -19,6 +19,25 @@ fn editor(var: impl Fn(&str) -> Option<String>) -> String {
         .unwrap_or_else(|| DEFAULT_EDITOR.to_owned())
 }
 
+/// Words of an editor command; a path with spaces is in double quotes.
+fn words(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quoted = false;
+    for c in command.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                word.get_or_insert_default();
+            }
+            c if c.is_whitespace() && !quoted => words.extend(word.take()),
+            c => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    words
+}
+
 impl Console for Terminal {
     fn out(&mut self, text: &str) {
         println!("{text}");
@@ -65,9 +84,12 @@ impl Console for Terminal {
     fn edit(&mut self, path: &Path) -> io::Result<()> {
         let editor = editor(|name| std::env::var(name).ok());
         // The editor variable may carry arguments, e.g. `code --wait`.
-        let mut words = editor.split_whitespace();
-        let program = words.next().unwrap_or(DEFAULT_EDITOR);
-        let status = Command::new(program).args(words).arg(path).status()?;
+        let words = words(&editor);
+        let (program, args) = match words.split_first() {
+            Some((program, args)) => (program.as_str(), args),
+            None => (DEFAULT_EDITOR, &[][..]),
+        };
+        let status = Command::new(program).args(args).arg(path).status()?;
         if status.success() {
             Ok(())
         } else {
@@ -100,5 +122,16 @@ mod tests {
         assert_eq!(editor(set(&[])), "notepad.exe");
         #[cfg(not(windows))]
         assert_eq!(editor(set(&[])), "vi");
+    }
+
+    #[test]
+    fn a_quoted_path_of_the_editor_may_have_spaces() {
+        assert_eq!(
+            words(r#""C:\Program Files\Code\code.exe"  --wait"#),
+            [r"C:\Program Files\Code\code.exe", "--wait"]
+        );
+        assert_eq!(words("code --wait"), ["code", "--wait"]);
+        assert_eq!(words(r#"emacsclient -a """#), ["emacsclient", "-a", ""]);
+        assert_eq!(words("  "), [""; 0]);
     }
 }

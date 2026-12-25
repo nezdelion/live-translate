@@ -1,7 +1,10 @@
+// A window program: Windows opens no console for it.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::process::ExitCode;
 use std::time::Instant;
 
-use lt_bootstrap::Locations;
+use lt_bootstrap::{Locations, report_error};
 use lt_ui_slint::instance;
 
 #[cfg(target_os = "linux")]
@@ -20,7 +23,7 @@ fn main() -> ExitCode {
             return match lt_ui_slint::desktop::install_from_env() {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
-                    eprintln!("error: installing the desktop files: {e}");
+                    report_error(&format!("installing the desktop files: {e}"));
                     ExitCode::FAILURE
                 }
             };
@@ -33,7 +36,7 @@ fn main() -> ExitCode {
     let locations = match Locations::from_env() {
         Ok(locations) => locations,
         Err(e) => {
-            eprintln!("error: {e}");
+            report_error(&e);
             return ExitCode::FAILURE;
         }
     };
@@ -44,31 +47,32 @@ fn main() -> ExitCode {
     {
         Ok(runtime) => runtime,
         Err(e) => {
-            eprintln!("error: starting the async runtime: {e}");
+            report_error(&format!("starting the async runtime: {e}"));
             return ExitCode::FAILURE;
         }
     };
     let dir = match instance::dir() {
         Ok(dir) => dir,
         Err(e) => {
-            eprintln!("error: single-instance lock: {e}");
+            report_error(&format!("single-instance lock: {e}"));
             return ExitCode::FAILURE;
         }
     };
     let owner = match instance::acquire(&dir) {
         Ok(Some(owner)) => owner,
         Ok(None) => {
+            lt_bootstrap::allow_foreground();
             let deadline = tokio::time::Instant::from_std(launched + instance::CLIENT_DEADLINE);
             return match runtime.block_on(instance::activate(&dir, deadline)) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
-                    eprintln!("error: the running instance did not answer: {e}");
+                    report_error(&format!("the running instance did not answer: {e}"));
                     ExitCode::FAILURE
                 }
             };
         }
         Err(e) => {
-            eprintln!("error: single-instance lock: {e}");
+            report_error(&format!("single-instance lock: {e}"));
             return ExitCode::FAILURE;
         }
     };
@@ -80,7 +84,7 @@ fn main() -> ExitCode {
     match engine {
         Ok(engine) => lt_ui_slint::run(&runtime, engine, owner, &locations, hidden),
         Err(e) => {
-            eprintln!("error: {e}");
+            report_error(&e);
             ExitCode::FAILURE
         }
     }

@@ -8,6 +8,7 @@ use lt_core::ports::{
     PassthroughControl, PlatformError, PlaybackEvents, PlaybackStream, PlaybackTarget,
 };
 
+#[cfg_attr(windows, allow(dead_code))]
 pub struct StubAudio;
 pub struct StubDevices;
 

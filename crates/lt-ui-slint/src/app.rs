@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use lt_bootstrap::{Locations, locale_language};
+use lt_bootstrap::{Locations, locale_language, report_error};
 use lt_engine::api::Delivery;
 use lt_engine::{EngineHandle, Subscription};
 use slint::winit_030::WinitWindowAccessor;
@@ -368,7 +368,7 @@ pub fn run(
     let window = match AppWindow::new() {
         Ok(window) => window,
         Err(e) => {
-            eprintln!("error: opening the window: {e}");
+            report_error(&format!("opening the window: {e}"));
             return ExitCode::FAILURE;
         }
     };
@@ -386,11 +386,11 @@ pub fn run(
         locations,
     );
     if let Err(e) = app.begin(event_rx, owner, hidden) {
-        eprintln!("error: single-instance socket: {e}");
+        report_error(&format!("single-instance socket: {e}"));
         return ExitCode::FAILURE;
     }
     if let Err(e) = slint::run_event_loop_until_quit() {
-        eprintln!("error: {e}");
+        report_error(&e.to_string());
     }
     app.quit();
     // Quit exits the process; this only waits for it.

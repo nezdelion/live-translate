@@ -5,12 +5,15 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 fn lt(home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_lt"))
-        .args(args)
-        .env_clear()
-        .env("HOME", home)
-        .output()
-        .unwrap()
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lt"));
+    command.args(args).env_clear().env("HOME", home);
+    #[cfg(windows)]
+    command
+        .env("APPDATA", home)
+        .env("LOCALAPPDATA", home)
+        // Windows itself needs it to load its libraries.
+        .env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
+    command.output().unwrap()
 }
 
 #[test]
@@ -19,7 +22,8 @@ fn read_only_commands_run_anywhere_and_write_nothing() {
 
     let help = lt(home.path(), &["--help"]);
     assert!(help.status.success());
-    assert!(String::from_utf8_lossy(&help.stdout).contains("Usage: lt <COMMAND>"));
+    let usage = format!("Usage: lt{} <COMMAND>", std::env::consts::EXE_SUFFIX);
+    assert!(String::from_utf8_lossy(&help.stdout).contains(&usage));
 
     let list = lt(home.path(), &["providers", "list"]);
     let out = String::from_utf8_lossy(&list.stdout);
