@@ -2506,6 +2506,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8764dedbc051cd5813c320dfe91e0c5be99169f171e1385c6fc183ae7e1b90ba"
 dependencies = [
  "accesskit",
+ "async-channel",
  "bitflags 2.13.2",
  "bytemuck",
  "chrono",
@@ -2518,6 +2519,7 @@ dependencies = [
  "icu_normalizer",
  "image",
  "js-sys",
+ "ksni",
  "lyon_algorithms",
  "lyon_extra",
  "lyon_geom",
@@ -3346,7 +3348,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lt-bootstrap"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "futures-util",
  "log",
@@ -3368,7 +3370,7 @@ dependencies = [
 
 [[package]]
 name = "lt-cli"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "clap",
  "jiff",
@@ -3385,7 +3387,7 @@ dependencies = [
 
 [[package]]
 name = "lt-core"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "async-trait",
  "indexmap",
@@ -3399,7 +3401,7 @@ dependencies = [
 
 [[package]]
 name = "lt-dsp"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "async-trait",
  "lt-core",
@@ -3410,7 +3412,7 @@ dependencies = [
 
 [[package]]
 name = "lt-e2e"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -3424,7 +3426,7 @@ dependencies = [
 
 [[package]]
 name = "lt-engine"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "fastrand",
  "lt-core",
@@ -3441,7 +3443,7 @@ dependencies = [
 
 [[package]]
 name = "lt-gemini"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3462,7 +3464,7 @@ dependencies = [
 
 [[package]]
 name = "lt-platform"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "async-trait",
  "lt-core",
@@ -3477,7 +3479,7 @@ dependencies = [
 
 [[package]]
 name = "lt-secrets"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "keyring",
  "keyring-core",
@@ -3486,7 +3488,7 @@ dependencies = [
 
 [[package]]
 name = "lt-testkit"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "async-trait",
  "lt-core",
@@ -3496,7 +3498,7 @@ dependencies = [
 
 [[package]]
 name = "lt-ui-slint"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "futures-util",
  "i-slint-backend-testing",

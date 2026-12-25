@@ -1,9 +1,8 @@
-//! Linux host services: `flock` run lease and state lock in `$XDG_RUNTIME_DIR/live-translate`,
-//! and durable file replacement.
+//! Host services of every system: run lease and state lock as locked files in
+//! `<runtime dir>/live-translate`, and durable file replacement.
 
-use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
+use std::fs::{self, File, TryLockError};
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -17,12 +16,12 @@ const STATE_LOCK: &str = "state.lock";
 /// How long taking the run lease outwaits `active_run` calls, which hold its lock for a moment.
 const PROBE_WAIT: Duration = Duration::from_millis(100);
 
-pub struct LinuxHost {
-    /// `$XDG_RUNTIME_DIR`; `None` makes every lease and lock operation fail.
+pub struct FileHost {
+    /// `$XDG_RUNTIME_DIR` on Linux; `None` makes every lease and lock operation fail.
     runtime_dir: Option<PathBuf>,
 }
 
-impl LinuxHost {
+impl FileHost {
     pub fn new(runtime_dir: Option<PathBuf>) -> Self {
         Self { runtime_dir }
     }
@@ -39,14 +38,10 @@ impl LinuxHost {
         Ok(base.join("live-translate"))
     }
 
-    /// The app's runtime directory, created with mode 0700.
+    /// The app's runtime directory, created private to the user.
     fn dir(&self) -> Result<PathBuf, HostError> {
         let dir = self.path()?;
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .map_err(|e| failed(&dir, &e))?;
+        system::create_private_dir(&dir).map_err(|e| failed(&dir, &e))?;
         Ok(dir)
     }
 }
@@ -56,12 +51,10 @@ fn failed(path: &Path, error: &io::Error) -> HostError {
 }
 
 fn open_lock(path: &Path) -> Result<File, HostError> {
-    OpenOptions::new()
+    system::private_file()
         .read(true)
-        .write(true)
         .create(true)
         .truncate(false)
-        .mode(0o600)
         .open(path)
         .map_err(|e| failed(path, &e))
 }
@@ -81,7 +74,7 @@ fn write_info(dir: &Path, info: &RunInfo) -> Result<(), HostError> {
     }
 }
 
-impl HostServices for LinuxHost {
+impl HostServices for FileHost {
     fn acquire_run_lease(&self, info: &RunInfo) -> Result<Box<dyn RunLease>, HostError> {
         let dir = self.dir()?;
         let path = dir.join(RUN_LOCK);
@@ -174,10 +167,10 @@ impl Drop for Locked {
 
 impl Guard for Locked {}
 
-/// Replaces `path` with `bytes` (mode 0600): temp file in the same directory, fsync, rename,
+/// Replaces `path` with `bytes` (private to the user): temp file in the same directory, fsync, rename,
 /// fsync of the directory.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> WriteOutcome {
-    write_with(path, bytes, |dir| File::open(dir)?.sync_all())
+    write_with(path, bytes, system::sync_dir)
 }
 
 fn write_with(
@@ -194,14 +187,11 @@ fn write_with(
         COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
     let written = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut file = system::private_file().create_new(true).open(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
-        fs::rename(&tmp, path)
+        drop(file);
+        system::rename(&tmp, path)
     })();
     if let Err(e) = written {
         // The temp file may not exist; nothing else to clean up.
@@ -214,10 +204,86 @@ fn write_with(
     }
 }
 
+#[cfg(unix)]
+mod system {
+    use std::fs::{DirBuilder, File, OpenOptions};
+    use std::io;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    use std::path::Path;
+
+    pub use std::fs::rename;
+
+    pub fn create_private_dir(dir: &Path) -> io::Result<()> {
+        DirBuilder::new().recursive(true).mode(0o700).create(dir)
+    }
+
+    /// Options to write a file only the user can read.
+    pub fn private_file() -> OpenOptions {
+        let mut options = OpenOptions::new();
+        options.write(true).mode(0o600);
+        options
+    }
+
+    pub fn sync_dir(dir: &Path) -> io::Result<()> {
+        File::open(dir)?.sync_all()
+    }
+}
+
+/// The folders the app writes to are private to the user already, and a folder cannot be synced.
+#[cfg(windows)]
+mod system {
+    use std::fs::{self, OpenOptions};
+    use std::io;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    /// How long a rename outwaits another process that reads the replaced file.
+    const RENAME_WAIT: Duration = Duration::from_secs(1);
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+
+    pub fn create_private_dir(dir: &Path) -> io::Result<()> {
+        fs::create_dir_all(dir)
+    }
+
+    pub fn private_file() -> OpenOptions {
+        let mut options = OpenOptions::new();
+        options.write(true);
+        options
+    }
+
+    #[allow(clippy::unnecessary_wraps)]
+    pub fn sync_dir(_: &Path) -> io::Result<()> {
+        Ok(())
+    }
+
+    pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+        let deadline = Instant::now() + RENAME_WAIT;
+        loop {
+            match fs::rename(from, to) {
+                Err(e)
+                    if matches!(
+                        e.raw_os_error(),
+                        Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+                    ) && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                result => return result,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+
+    #[cfg(unix)]
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
 
     fn info(pid: u32) -> RunInfo {
         RunInfo {
@@ -233,8 +299,8 @@ mod tests {
     #[test]
     fn held_lease_blocks_a_second_holder_and_is_published() {
         let tmp = tempfile::tempdir().unwrap();
-        let host = LinuxHost::new(Some(tmp.path().into()));
-        let other = LinuxHost::new(Some(tmp.path().into()));
+        let host = FileHost::new(Some(tmp.path().into()));
+        let other = FileHost::new(Some(tmp.path().into()));
         assert_eq!(other.active_run(), Ok(None));
 
         let mut lease = host.acquire_run_lease(&info(10)).unwrap();
@@ -251,17 +317,14 @@ mod tests {
 
         drop(lease);
         assert!(other.acquire_run_lease(&info(20)).is_ok());
-        let mode = fs::metadata(tmp.path().join("live-translate"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o700);
+        #[cfg(unix)]
+        assert_eq!(mode(&tmp.path().join("live-translate")), 0o700);
     }
 
     #[test]
     fn stale_run_info_is_ignored_when_the_lock_is_free() {
         let tmp = tempfile::tempdir().unwrap();
-        let host = LinuxHost::new(Some(tmp.path().into()));
+        let host = FileHost::new(Some(tmp.path().into()));
         drop(host.acquire_run_lease(&info(10)).unwrap());
         assert!(tmp.path().join("live-translate/run.json").exists());
         assert_eq!(host.active_run(), Ok(None));
@@ -270,7 +333,7 @@ mod tests {
     #[test]
     fn a_check_for_a_run_creates_nothing() {
         let tmp = tempfile::tempdir().unwrap();
-        let host = LinuxHost::new(Some(tmp.path().into()));
+        let host = FileHost::new(Some(tmp.path().into()));
         assert_eq!(host.active_run(), Ok(None));
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
     }
@@ -278,7 +341,7 @@ mod tests {
     #[test]
     fn a_check_for_a_run_neither_looks_like_one_nor_refuses_the_lease() {
         let tmp = tempfile::tempdir().unwrap();
-        let host = LinuxHost::new(Some(tmp.path().into()));
+        let host = FileHost::new(Some(tmp.path().into()));
         drop(host.acquire_run_lease(&info(1)).unwrap());
         // What `active_run` holds in the middle of a check.
         let check = open_lock(&tmp.path().join("live-translate/run.lock")).unwrap();
@@ -296,7 +359,7 @@ mod tests {
     #[test]
     fn state_lock_is_exclusive() {
         let tmp = tempfile::tempdir().unwrap();
-        let host = LinuxHost::new(Some(tmp.path().into()));
+        let host = FileHost::new(Some(tmp.path().into()));
         let guard = host.state_lock().unwrap();
         let file = open_lock(&tmp.path().join("live-translate/state.lock")).unwrap();
         assert!(matches!(file.try_lock(), Err(TryLockError::WouldBlock)));
@@ -306,7 +369,7 @@ mod tests {
 
     #[test]
     fn missing_runtime_dir_fails_closed() {
-        let host = LinuxHost::new(None);
+        let host = FileHost::new(None);
         for result in [
             host.acquire_run_lease(&info(1)).map(drop),
             host.active_run().map(drop),
@@ -325,14 +388,34 @@ mod tests {
         let path = tmp.path().join("config.toml");
         assert_eq!(atomic_write(&path, b"one"), WriteOutcome::Committed);
         assert_eq!(fs::read(&path).unwrap(), b"one");
-        let mode = fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        #[cfg(unix)]
+        assert_eq!(mode(&path), 0o600);
 
         // Directory sync fails after the rename: the new file is visible.
         let outcome = write_with(&path, b"two", |_| Err(io::Error::other("injected")));
         assert!(matches!(&outcome, WriteOutcome::Uncertain(e) if e.contains("injected")));
         assert_eq!(fs::read(&path).unwrap(), b"two");
 
+        // The target cannot be replaced: nothing is left behind.
+        let taken = tmp.path().join("taken");
+        fs::create_dir(&taken).unwrap();
+        fs::write(taken.join("file"), b"").unwrap();
+        let outcome = atomic_write(&taken, b"three");
+        assert!(
+            matches!(outcome, WriteOutcome::NotCommitted(_)),
+            "{outcome:?}"
+        );
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_into_a_read_only_dir_keeps_the_old_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        fs::write(&path, b"two").unwrap();
         // Temp file cannot be created: the old file is intact and nothing is left behind.
         fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o500)).unwrap();
         let outcome = atomic_write(&path, b"three");

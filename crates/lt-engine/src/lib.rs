@@ -28,7 +28,8 @@ use lt_core::api::{
 };
 use lt_core::config::{Config, Device, DeviceKind, Direction, Profile};
 use lt_core::ports::{
-    AudioBackend, DeviceBackend, HostServices, PassthroughControl, SecretStore, SpeechOutputFactory,
+    AudioBackend, DeviceBackend, Features, HostServices, PassthroughControl, SecretStore,
+    SpeechOutputFactory,
 };
 use lt_core::provider::{ProviderRegistry, TargetLanguages, Voice};
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -267,6 +268,15 @@ pub fn needs_setup(profiles: &[Profile], keys: &[KeyInfo]) -> bool {
         .any(|d| has_value(&d.key))
 }
 
+/// The commands that set up a direction where the guided setup is not available.
+pub const MANUAL_SETUP: [&str; 4] = [
+    "lt keys add <key> --tier <paid|free>",
+    "lt devices list",
+    "lt profiles add <profile>",
+    "lt profiles add-direction <profile> <id> --input <input> --language <code> --key <key> \
+     --output <output>",
+];
+
 const SETUP_LISTEN_DESCRIPTION: &str = "LT · App sound";
 pub const SETUP_SPEAK_DESCRIPTION: &str = "LT · Translated mic";
 
@@ -415,6 +425,7 @@ fn plan_setup(ctx: &Ctx, config: &mut Config, setup: &Setup) -> Result<(), ApiEr
 }
 
 fn set_up(ctx: &Ctx, setup: &Setup) -> Result<Vec<String>, ApiError> {
+    devices::check_virtual_devices(ctx)?;
     // Refuse before touching devices; saving the profile is guarded anyway.
     let planned = {
         let tx = ctx.store.begin()?;
@@ -510,6 +521,11 @@ impl EngineHandle {
     }
 
     // ------------------------------------------------------------ devices
+
+    /// What the platform can do.
+    pub fn features(&self) -> Features {
+        self.ctx.devices.features()
+    }
 
     pub async fn devices(&self) -> Result<DeviceList, ApiError> {
         self.op(devices::list).await
@@ -810,8 +826,11 @@ impl EngineHandle {
     }
 
     /// Whether no direction of any profile uses a key with a value (or one that cannot be read
-    /// now).
+    /// now). Never without virtual devices, which the guided setup is made of.
     pub async fn needs_setup(&self) -> Result<bool, ApiError> {
+        if !self.features().virtual_devices {
+            return Ok(false);
+        }
         self.op(|ctx| {
             let config = ctx.store.config()?;
             let keys = keys::list(ctx)?;

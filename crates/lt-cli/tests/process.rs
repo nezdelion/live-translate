@@ -38,6 +38,7 @@ fn read_only_commands_run_anywhere_and_write_nothing() {
     assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn changes_fail_closed_without_a_runtime_dir() {
     let home = tempfile::tempdir().unwrap();

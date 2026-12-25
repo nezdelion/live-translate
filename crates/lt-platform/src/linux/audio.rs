@@ -6,7 +6,7 @@
 //! back. Real-time callbacks only copy between buffers and lock-free rings.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -15,10 +15,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use lt_core::audio::{CHUNK_DURATION, CHUNK_SAMPLES, Chunk, INPUT_BACKLOG_CHUNKS, INPUT_RATE};
+use lt_core::audio::INPUT_RATE;
 use lt_core::ports::{
-    AudioBackend, BlockSource, CaptureEvent, CaptureStream, PlatformError, PlaybackEvent,
-    PlaybackEvents, PlaybackStream, PlaybackTarget,
+    AudioBackend, BlockSource, CaptureStream, PlatformError, PlaybackEvent, PlaybackEvents,
+    PlaybackStream, PlaybackTarget,
 };
 use pipewire as pw;
 use pw::properties::properties;
@@ -27,10 +27,9 @@ use pw::spa::param::audio::{AudioFormat, AudioInfoRaw};
 use pw::spa::pod::Pod;
 use pw::stream::{StreamFlags, StreamListener, StreamRc, StreamState};
 use pw::types::ObjectType;
-use tokio::sync::Notify;
 
-/// Capture ring between the real-time callback and the pump (1 s).
-const CAPTURE_RING: usize = INPUT_RATE as usize;
+use crate::capture::{Samples, capture};
+
 /// Largest quantum the playback callback fills at once.
 const MAX_FRAMES: usize = 16_384;
 /// How often the PipeWire thread polls commands.
@@ -77,44 +76,22 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 #[async_trait]
 impl AudioBackend for PipeWireAudio {
     async fn open_capture(&self, endpoint: &str) -> Result<Box<dyn CaptureStream>, PlatformError> {
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let (producer, consumer) = rtrb::RingBuffer::new(CAPTURE_RING);
-        let queue = Arc::new(CaptureQueue::default());
-        let dropped = Arc::new(AtomicU64::new(0));
-        let discontinuity = Arc::new(AtomicU64::new(0));
-        let notify_queue = queue.clone();
-        let notify_disc = discontinuity.clone();
-        let spec = Spec {
-            kind: Kind::Capture {
-                endpoint: endpoint.to_owned(),
-                ring: Arc::new(Mutex::new(producer)),
-                dropped: dropped.clone(),
-            },
-            notify: Arc::new(move |event| match event {
-                PlaybackEvent::Available => notify_queue.push_event(CaptureEvent::Available),
-                PlaybackEvent::Unavailable(reason) => {
-                    notify_disc.fetch_add(1, Ordering::Release);
-                    notify_queue.push_event(CaptureEvent::Unavailable(reason));
-                }
-                PlaybackEvent::Routed(_) => {}
-            }),
-        };
-        let commands = self.send(Command::Open(id, spec))?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let pump = {
-            let (queue, stop) = (queue.clone(), stop.clone());
-            thread::Builder::new()
-                .name("lt-capture".into())
-                .spawn(move || pump(consumer, &dropped, &discontinuity, &queue, &stop))
-                .expect("capture pump starts")
-        };
-        Ok(Box::new(Capture {
-            id,
-            queue,
-            commands,
-            stop,
-            pump: Some(pump),
-        }))
+        capture(|samples, link| {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let spec = Spec {
+                kind: Kind::Capture {
+                    endpoint: endpoint.to_owned(),
+                    samples,
+                },
+                notify: Arc::new(move |event| match event {
+                    PlaybackEvent::Available => link.available(),
+                    PlaybackEvent::Unavailable(reason) => link.unavailable(reason),
+                    PlaybackEvent::Routed(_) => {}
+                }),
+            };
+            let commands = self.send(Command::Open(id, spec))?;
+            Ok(OpenStream { id, commands })
+        })
     }
 
     async fn open_playback(
@@ -146,151 +123,16 @@ impl AudioBackend for PipeWireAudio {
 
 // ---------------------------------------------------------------- consumer side
 
-/// Captured events waiting for the consumer; chunks beyond 5 s drop the oldest.
-#[derive(Default)]
-struct CaptureQueue {
-    inner: Mutex<QueueInner>,
-    notify: Notify,
-}
-
-#[derive(Default)]
-struct QueueInner {
-    events: VecDeque<CaptureEvent>,
-    chunks: usize,
-    /// Audio lost since the consumer last heard about it.
-    lost: Duration,
-}
-
-impl CaptureQueue {
-    fn push_event(&self, event: CaptureEvent) {
-        self.inner
-            .lock()
-            .expect("capture queue")
-            .events
-            .push_back(event);
-        self.notify.notify_one();
-    }
-
-    fn push_chunk(&self, chunk: Chunk) {
-        let mut inner = self.inner.lock().expect("capture queue");
-        if inner.chunks == INPUT_BACKLOG_CHUNKS {
-            let oldest = inner
-                .events
-                .iter()
-                .position(|e| matches!(e, CaptureEvent::Chunk(_)))
-                .expect("queue holds chunks");
-            inner.events.remove(oldest);
-            inner.chunks -= 1;
-            inner.lost += CHUNK_DURATION;
-        }
-        inner.events.push_back(CaptureEvent::Chunk(chunk));
-        inner.chunks += 1;
-        drop(inner);
-        self.notify.notify_one();
-    }
-
-    fn lose(&self, lost: Duration) {
-        self.inner.lock().expect("capture queue").lost += lost;
-        self.notify.notify_one();
-    }
-
-    fn pop(&self) -> Option<CaptureEvent> {
-        let mut inner = self.inner.lock().expect("capture queue");
-        if !inner.lost.is_zero() {
-            return Some(CaptureEvent::Dropped(std::mem::take(&mut inner.lost)));
-        }
-        let event = inner.events.pop_front()?;
-        if matches!(event, CaptureEvent::Chunk(_)) {
-            inner.chunks -= 1;
-        }
-        Some(event)
-    }
-}
-
-/// Cuts the captured sample stream into timestamped 100 ms chunks.
-fn pump(
-    mut ring: rtrb::Consumer<i16>,
-    dropped: &AtomicU64,
-    discontinuity: &AtomicU64,
-    queue: &CaptureQueue,
-    stop: &AtomicBool,
-) {
-    let mut pcm = Vec::with_capacity(CHUNK_SAMPLES);
-    let mut seen_disc = discontinuity.load(Ordering::Acquire);
-    let mut next_at: Option<Instant> = None;
-    while !stop.load(Ordering::Relaxed) {
-        thread::sleep(Duration::from_millis(10));
-        let disc = discontinuity.load(Ordering::Acquire);
-        if disc != seen_disc {
-            seen_disc = disc;
-            pcm.clear();
-            next_at = None;
-        }
-        let lost = dropped.swap(0, Ordering::Relaxed);
-        if lost > 0 {
-            pcm.clear();
-            next_at = None;
-            queue.lose(Duration::from_secs_f64(lost as f64 / f64::from(INPUT_RATE)));
-        }
-        while let Ok(sample) = ring.pop() {
-            pcm.push(sample);
-            if pcm.len() == CHUNK_SAMPLES {
-                // The chunk started this long ago: its own length plus what is still queued.
-                let behind = (CHUNK_SAMPLES + ring.slots()) as f64 / f64::from(INPUT_RATE);
-                let estimated = Instant::now()
-                    .checked_sub(Duration::from_secs_f64(behind))
-                    .expect("monotonic clock is past the chunk start");
-                // Keep continuous chunks spaced by exact CHUNK_DURATION so pump sleep jitter
-                // does not push the 10th hangover chunk past the 1.0 s boundary.
-                let captured_at = match next_at {
-                    Some(expected)
-                        if expected
-                            .max(estimated)
-                            .duration_since(expected.min(estimated))
-                            < CHUNK_DURATION =>
-                    {
-                        expected
-                    }
-                    _ => estimated,
-                };
-                next_at = Some(captured_at + CHUNK_DURATION);
-                queue.push_chunk(Chunk {
-                    captured_at,
-                    pcm: std::mem::replace(&mut pcm, Vec::with_capacity(CHUNK_SAMPLES)),
-                });
-            }
-        }
-    }
-}
-
-struct Capture {
+/// Closes its stream when dropped.
+struct OpenStream {
     id: u64,
-    queue: Arc<CaptureQueue>,
     commands: Commands,
-    stop: Arc<AtomicBool>,
-    pump: Option<thread::JoinHandle<()>>,
 }
 
-#[async_trait]
-impl CaptureStream for Capture {
-    async fn next(&mut self) -> Option<CaptureEvent> {
-        loop {
-            if let Some(event) = self.queue.pop() {
-                return Some(event);
-            }
-            self.queue.notify.notified().await;
-        }
-    }
-}
-
-impl Drop for Capture {
+impl Drop for OpenStream {
     fn drop(&mut self) {
         // The PipeWire thread may have ended; then there is nothing to close.
         let _ = self.commands.send(Command::Close(self.id));
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(pump) = self.pump.take() {
-            let _ = pump.join();
-        }
     }
 }
 
@@ -336,8 +178,7 @@ struct Spec {
 enum Kind {
     Capture {
         endpoint: String,
-        ring: Arc<Mutex<rtrb::Producer<i16>>>,
-        dropped: Arc<AtomicU64>,
+        samples: Samples,
     },
     Playback {
         target: PlaybackTarget,
@@ -810,10 +651,9 @@ fn connect(
     let stream = StreamRc::new(core.clone(), "live-translate", props)?;
     let flags = Arc::new(Flags::default());
     let (rate, listener): (u32, Box<dyn std::any::Any>) = match kind {
-        Kind::Capture { ring, dropped, .. } => {
+        Kind::Capture { samples, .. } => {
             let rt = CaptureRt {
-                ring: ring.clone(),
-                dropped: dropped.clone(),
+                samples: samples.clone(),
                 flags: flags.clone(),
             };
             (
@@ -902,8 +742,7 @@ fn listen<D: Process>(
 }
 
 struct CaptureRt {
-    ring: Arc<Mutex<rtrb::Producer<i16>>>,
-    dropped: Arc<AtomicU64>,
+    samples: Samples,
     flags: Arc<Flags>,
 }
 
@@ -925,17 +764,8 @@ impl Process for CaptureRt {
         let Some(bytes) = data.data() else { return };
         let end = (offset + size).min(bytes.len());
         let valid = &bytes[offset.min(end)..end];
-        let samples = (valid.len() / 2) as u64;
-        // Never wait in the real-time thread: a busy ring counts as lost audio.
-        let Ok(mut ring) = self.ring.try_lock() else {
-            self.dropped.fetch_add(samples, Ordering::Relaxed);
-            return;
-        };
-        for pair in valid.as_chunks::<2>().0 {
-            if ring.push(i16::from_le_bytes(*pair)).is_err() {
-                self.dropped.fetch_add(1, Ordering::Relaxed);
-            }
-        }
+        let samples = valid.as_chunks::<2>().0.iter();
+        self.samples.push(samples.map(|s| i16::from_le_bytes(*s)));
     }
 }
 
@@ -989,6 +819,8 @@ impl Process for PlaybackRt {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lt_core::audio::Chunk;
+    use lt_core::ports::CaptureEvent;
     use std::process::Command;
 
     /// The tests watch whole-graph state (links of our stream names), so they run one by one.
@@ -1163,75 +995,6 @@ mod tests {
         assert_eq!(
             target(&graph, &missing),
             Err("endpoint `translated_play` not found".into())
-        );
-    }
-
-    #[tokio::test]
-    async fn m24_capture_reconnect_cannot_complete_a_new_chunk_with_old_speech() {
-        use lt_core::audio::level_dbfs;
-        use lt_core::gate::{Gate, GateAction};
-
-        // Receive the real capture spec and drive its ring and availability callback
-        // without a PipeWire connection.
-        let (commands, opened) = mpsc::channel();
-        let audio = PipeWireAudio {
-            commands: OnceLock::from(Mutex::new(commands)),
-        };
-        let mut capture = audio.open_capture("test_source").await.unwrap();
-        let super::Command::Open(_, spec) = opened.try_recv().unwrap() else {
-            panic!("expected capture open");
-        };
-        let Kind::Capture { ring, .. } = spec.kind else {
-            panic!("expected a capture ring");
-        };
-        let push = |count, sample| {
-            let mut ring = ring.lock().unwrap();
-            for _ in 0..count {
-                ring.push(sample).unwrap();
-            }
-        };
-        push(CHUNK_SAMPLES, 8000);
-        let next_chunk = |event| match event {
-            Some(CaptureEvent::Chunk(chunk)) => chunk,
-            other => panic!("expected capture chunk, got {other:?}"),
-        };
-        let deadline = Duration::from_secs(2);
-        let first = next_chunk(
-            tokio::time::timeout(deadline, capture.next())
-                .await
-                .unwrap(),
-        );
-        let mut gate = Gate::new(Duration::from_secs(10));
-        let idle_at = first.captured_at + Duration::from_secs(11);
-        assert!(gate.on_chunk(first, true).contains(&GateAction::Open));
-
-        push(CHUNK_SAMPLES * 4 / 5, 8000);
-        tokio::time::timeout(deadline, async {
-            while ring.lock().unwrap().slots() != CAPTURE_RING {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("capture pump consumed the partial chunk");
-        (spec.notify)(PlaybackEvent::Unavailable("source disconnected".into()));
-        assert!(matches!(
-            capture.next().await,
-            Some(CaptureEvent::Unavailable(_))
-        ));
-        assert!(gate.on_tick(idle_at).contains(&GateAction::IdleClose));
-
-        (spec.notify)(PlaybackEvent::Available);
-        assert_eq!(capture.next().await, Some(CaptureEvent::Available));
-        push(CHUNK_SAMPLES, 0);
-        let recovered = next_chunk(
-            tokio::time::timeout(deadline, capture.next())
-                .await
-                .unwrap(),
-        );
-        let loud = level_dbfs(&recovered.pcm) > -50.0;
-        assert!(
-            !gate.on_chunk(recovered, loud).contains(&GateAction::Open),
-            "silent capture reopened the gate with samples from before the disconnect"
         );
     }
 

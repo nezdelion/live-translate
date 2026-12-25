@@ -119,6 +119,7 @@ pub fn show(w: &AppWindow, t: &Texts, local: &Local) {
     state.set_profile_error(error.into());
     state.set_profile_detail(detail.into());
 
+    state.set_can_set_up(!view.manual_setup);
     state.set_launch_at_login(view.settings.launch_at_login);
     state.set_start_last(view.settings.start_last_profile);
     let refused = view.settings.refused.as_ref();

@@ -7,7 +7,7 @@ use lt_engine::api::{
 };
 use lt_engine::config::{ADHOC_DIRECTION_ID, Direction};
 
-use crate::{Console, FAILED, OK, RunArgs, fail, show};
+use crate::{Console, FAILED, OK, RunArgs, USAGE, fail, show};
 
 fn now() -> String {
     jiff::Zoned::now().strftime("%H:%M:%S").to_string()
@@ -93,6 +93,19 @@ pub async fn run(engine: &EngineHandle, console: &mut dyn Console, args: RunArgs
     run_request(engine, console, req).await
 }
 
+fn start_failed(engine: &EngineHandle, console: &mut dyn Console, error: &ApiError) -> u8 {
+    let code = fail(console, error);
+    let ApiError::NoDefaultProfile { profiles } = error else {
+        return code;
+    };
+    console.err(&if profiles.is_empty() {
+        crate::no_profiles(engine)
+    } else {
+        format!("profiles: {}", profiles.join(", "))
+    });
+    USAGE
+}
+
 pub async fn run_request(
     engine: &EngineHandle,
     console: &mut dyn Console,
@@ -105,7 +118,7 @@ pub async fn run_request(
     let id = tokio::select! {
         result = engine.start(req) => match result {
             Ok(id) => id,
-            Err(e) => return fail(console, &e),
+            Err(e) => return start_failed(engine, console, &e),
         },
         () = &mut interrupted => {
             let end = match engine.stop().await {

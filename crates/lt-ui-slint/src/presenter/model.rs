@@ -14,6 +14,10 @@ use crate::tray::Icon;
 pub struct View {
     /// The config has been read, or could not be.
     pub loaded: bool,
+    /// The system has no virtual devices: no wizard and no new rows.
+    pub manual_setup: bool,
+    /// That set up the first translation of the profile in the terminal, where only they can.
+    pub commands: Vec<String>,
     pub profiles: Vec<String>,
     /// The active profile, whose rows are shown.
     pub profile: Option<String>,
@@ -141,8 +145,9 @@ pub struct Row {
     /// Direction id.
     pub id: String,
     pub caption: Caption,
-    /// Route by device descriptions; `to` is `None` for the system output.
-    pub from: String,
+    /// Route by device descriptions; `from` is `None` when there is no such device, `to` for
+    /// the system output.
+    pub from: Option<String>,
     pub to: Option<String>,
     pub language: String,
     /// What the key's provider translates into; empty when any code is accepted.

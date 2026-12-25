@@ -1,6 +1,6 @@
 import { Button, Palette } from "std-widgets.slint";
 import { AppState, MainState, Page, T, Tone } from "model.slint";
-import { Banner, Choice, Muted, Scroll, Title, Tones } from "widgets.slint";
+import { Banner, Card, Choice, Muted, Scroll, Title, Tones } from "widgets.slint";
 import { RowCard } from "row.slint";
 
 export component MainPage inherits VerticalLayout {
@@ -50,16 +50,30 @@ export component MainPage inherits VerticalLayout {
 
     Scroll {
         spacing: 8px;
+        for command in MainState.commands: Card {
+            VerticalLayout {
+                padding: 10px;
+                // Can be selected and copied.
+                TextInput {
+                    accessible-label: T.t("command");
+                    text: command;
+                    read-only: true;
+                    single-line: false;
+                    wrap: word-wrap;
+                    color: Palette.foreground;
+                }
+            }
+        }
         for row in MainState.rows: RowCard { view: row; }
     }
 
     if MainState.has-profile: HorizontalLayout {
         spacing: 8px;
-        Button {
+        if MainState.can-add: Button {
             text: T.t("add_translation");
             clicked => { AppState.open(Page.add); }
         }
-        Button {
+        if MainState.can-add: Button {
             text: T.t("connect_apps");
             clicked => { AppState.open(Page.connect); }
         }

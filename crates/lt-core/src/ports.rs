@@ -174,9 +174,20 @@ pub struct ObservedDevices {
     pub default_sink: Option<String>,
 }
 
+/// What the platform can do beyond streams on existing endpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Features {
+    /// Virtual speakers and microphones can be created.
+    pub virtual_devices: bool,
+    /// The sound of a single application can be captured.
+    pub apps: bool,
+}
+
 /// Lists endpoints and manages virtual devices on the host audio server.
 #[async_trait]
 pub trait DeviceBackend: Send + Sync {
+    /// Without `virtual_devices` only `list`, `observe` and `default_sink` have to work.
+    fn features(&self) -> Features;
     /// All sinks and sources, without sink monitors.
     async fn list(&self) -> Result<Vec<Endpoint>, PlatformError>;
     /// Lists endpoints, managed passthrough loopbacks and device clients from a single snapshot.

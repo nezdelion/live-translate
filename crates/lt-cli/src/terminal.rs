@@ -10,6 +10,15 @@ use crate::Console;
 
 pub struct Terminal;
 
+/// Used without `VISUAL` and `EDITOR`.
+const DEFAULT_EDITOR: &str = if cfg!(windows) { "notepad.exe" } else { "vi" };
+
+fn editor(var: impl Fn(&str) -> Option<String>) -> String {
+    var("VISUAL")
+        .or_else(|| var("EDITOR"))
+        .unwrap_or_else(|| DEFAULT_EDITOR.to_owned())
+}
+
 impl Console for Terminal {
     fn out(&mut self, text: &str) {
         println!("{text}");
@@ -54,12 +63,10 @@ impl Console for Terminal {
     }
 
     fn edit(&mut self, path: &Path) -> io::Result<()> {
-        let editor = std::env::var("VISUAL")
-            .or_else(|_| std::env::var("EDITOR"))
-            .unwrap_or_else(|_| "vi".to_owned());
+        let editor = editor(|name| std::env::var(name).ok());
         // The editor variable may carry arguments, e.g. `code --wait`.
         let mut words = editor.split_whitespace();
-        let program = words.next().unwrap_or("vi");
+        let program = words.next().unwrap_or(DEFAULT_EDITOR);
         let status = Command::new(program).args(words).arg(path).status()?;
         if status.success() {
             Ok(())
@@ -75,5 +82,23 @@ impl Console for Terminal {
                 std::future::pending::<()>().await;
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_editor_of_the_user_wins_over_the_one_of_the_system() {
+        let set = |names: &'static [&'static str]| {
+            move |name: &str| names.contains(&name).then(|| format!("my-{name}"))
+        };
+        assert_eq!(editor(set(&["VISUAL", "EDITOR"])), "my-VISUAL");
+        assert_eq!(editor(set(&["EDITOR"])), "my-EDITOR");
+        #[cfg(windows)]
+        assert_eq!(editor(set(&[])), "notepad.exe");
+        #[cfg(not(windows))]
+        assert_eq!(editor(set(&[])), "vi");
     }
 }

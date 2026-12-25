@@ -1011,6 +1011,7 @@ async fn r19_microphone_source_creation_failure_restores_persistence_bytes() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn r19_refused_persistence_write_leaves_a_user_file_in_place() {
     let h = Harness::new(Some("auto_start = false\n"));
@@ -1879,4 +1880,79 @@ async fn set_up_second_profile_speaks_through_the_same_microphone() {
         before.profiles.iter().find(|p| p.name == "main"),
         Some(profile("main"))
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_virtual_devices_nothing_creates_or_needs_them() {
+    let text = CONFIG.replace("input = \"video_in\"", "input = \"cable\"");
+    let h = Harness::new(Some(&text));
+    h.devices.no_virtual_devices.store(true, Ordering::SeqCst);
+    h.devices.foreign("cable", EndpointKind::Sink);
+    assert!(!h.engine.features().virtual_devices);
+
+    let device = Device {
+        id: "tv".into(),
+        kind: DeviceKind::Speaker,
+        description: "TV".into(),
+        persist: false,
+        passthrough: None,
+        original_volume: None,
+    };
+    let setup = lt_core::api::Setup {
+        profile: "main".into(),
+        key: "paid".into(),
+        language: "ru".into(),
+        output: "cable".into(),
+        speech: None,
+    };
+    for result in [
+        h.engine.add_device(device).await,
+        h.engine.persist_device("video_in", true).await,
+        h.engine.reconcile_devices().await.map(drop),
+        h.engine
+            .set_passthrough("video_in", Some("cable".into()), None)
+            .await
+            .map(drop),
+        h.engine.remove_passthrough("video_in").await,
+        h.engine.set_up(setup).await.map(drop),
+    ] {
+        assert_eq!(
+            result,
+            Err(ApiError::Failed(
+                "virtual devices are not supported on this system".into()
+            ))
+        );
+    }
+    assert_eq!(h.config_text().as_deref(), Some(text.as_str()));
+
+    assert_eq!(h.engine.restore_passthrough().await, Ok(()));
+    lock(&h.secrets.env).remove("PAID");
+    assert_eq!(h.engine.needs_setup().await, Ok(false));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_virtual_devices_existing_endpoints_are_listed_and_translated() {
+    let h = Harness::new(Some(
+        &CONFIG.replace("input = \"video_in\"", "input = \"cable\""),
+    ));
+    h.devices.no_virtual_devices.store(true, Ordering::SeqCst);
+    h.devices.foreign("cable", EndpointKind::Sink);
+    assert_eq!(h.engine.devices().await.unwrap().endpoints[0].name, "cable");
+    h.engine
+        .start(StartRequest::Profile("video".into()))
+        .await
+        .unwrap();
+    assert!(lock(&h.audio.feeds).contains_key("cable"));
+
+    // A direction on a device of the config, which cannot be created here.
+    h.engine
+        .create_profile(super::profile("virtual", "video_in", "paid"))
+        .await
+        .unwrap();
+    let error = h
+        .engine
+        .start(StartRequest::Profile("virtual".into()))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("not supported"), "{error}");
 }

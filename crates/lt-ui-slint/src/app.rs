@@ -17,14 +17,13 @@ use tokio::runtime::{Handle, Runtime};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::desktop::APP_ID;
+use crate::desktop::{APP_ID, LoginItem};
 use crate::instance::Owner;
 use crate::notifier::{DesktopNotifier, Notifier};
 use crate::presenter::{Command, Desktop, Presenter, Started, View};
 use crate::shutdown::{self, UsageLog};
 use crate::texts::Texts;
-use crate::tray::ksni::KsniTray;
-use crate::tray::{Tray, TrayEvent, TrayState};
+use crate::tray::{self, Tray, TrayEvent, TrayState};
 use crate::ui_state::{self, UiState};
 use crate::view::{AppWindow, Screen, words};
 
@@ -132,7 +131,7 @@ impl App {
         let locale_language = locale_language();
         let texts = Texts::of(locale_language.as_deref());
         let desktop = Desktop {
-            config_home: locations.config_home.clone(),
+            login: LoginItem::of_user(locations),
             locale_language,
         };
         let Started {
@@ -375,10 +374,9 @@ pub fn run(
     };
     let texts = Texts::of(locale_language().as_deref());
     let (events, event_rx) = mpsc::unbounded_channel();
-    let tray = KsniTray::spawn(events, texts)
+    let tray = tray::spawn(&events, texts)
         .inspect_err(|e| tracing::warn!("no tray, window-only: {e}"))
-        .ok()
-        .map(|t| Box::new(t) as Box<dyn Tray>);
+        .ok();
     let app = App::new(
         engine,
         runtime.handle().clone(),

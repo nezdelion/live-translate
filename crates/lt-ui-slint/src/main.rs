@@ -4,7 +4,10 @@ use std::time::Instant;
 use lt_bootstrap::Locations;
 use lt_ui_slint::instance;
 
+#[cfg(target_os = "linux")]
 const USAGE: &str = "usage: live-translate [--hidden | --install-desktop]";
+#[cfg(not(target_os = "linux"))]
+const USAGE: &str = "usage: live-translate [--hidden]";
 
 fn main() -> ExitCode {
     let launched = Instant::now();
@@ -12,6 +15,7 @@ fn main() -> ExitCode {
     let hidden = match args.as_slice() {
         [] => false,
         [flag] if flag == "--hidden" => true,
+        #[cfg(target_os = "linux")]
         [flag] if flag == "--install-desktop" => {
             return match lt_ui_slint::desktop::install_from_env() {
                 Ok(()) => ExitCode::SUCCESS,

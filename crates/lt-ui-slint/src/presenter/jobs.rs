@@ -1,8 +1,6 @@
 //! Work that changes the config, the devices or the run. The presenter does one job at a time,
 //! in the user's order; each reads the config again when it is done.
 
-use std::path::PathBuf;
-
 use lt_engine::EngineHandle;
 use lt_engine::api::{
     ApiError, DeviceList, DeviceStatus, ProviderInfo, SETUP_LISTEN_DEVICE, SETUP_SPEAK_DEVICE,
@@ -13,7 +11,7 @@ use lt_engine::config::{DeviceKind, Direction, Profile};
 use super::model::{LtDevice, OriginalProblem};
 use super::rows::{self, NewRow};
 use super::wizard::Finish;
-use crate::desktop;
+use crate::desktop::LoginItem;
 
 /// A change of one row.
 #[derive(Debug, Clone, PartialEq)]
@@ -49,7 +47,7 @@ impl Catalog {
             providers: tools.engine.providers().await?,
             auto_start: settings.auto_start,
             language: settings.language,
-            launch_at_login: tools.files(desktop::autostart_enabled).await?,
+            launch_at_login: tools.login_item(LoginItem::enabled).await?,
         })
     }
 
@@ -74,17 +72,17 @@ impl Catalog {
 #[derive(Clone)]
 pub(super) struct Tools {
     pub engine: EngineHandle,
-    pub config_home: PathBuf,
+    pub login: LoginItem,
 }
 
 impl Tools {
-    /// Works with the files of the desktop off the runtime.
-    async fn files<T: Send + 'static>(
+    /// Works with the login item off the runtime.
+    async fn login_item<T: Send + 'static>(
         &self,
-        work: impl FnOnce(&std::path::Path) -> T + Send + 'static,
+        work: impl FnOnce(&LoginItem) -> T + Send + 'static,
     ) -> Result<T, ApiError> {
-        let config_home = self.config_home.clone();
-        tokio::task::spawn_blocking(move || work(&config_home))
+        let login = self.login.clone();
+        tokio::task::spawn_blocking(move || work(&login))
             .await
             .map_err(|e| ApiError::Failed(e.to_string()))
     }
@@ -268,10 +266,8 @@ async fn set_up(engine: &EngineHandle, setup: Setup) -> Result<Finish, ApiError>
 }
 
 async fn launch_at_login(tools: &Tools, on: bool) -> Result<(), ApiError> {
-    let set = move |config_home: &std::path::Path| {
-        desktop::set_autostart(config_home, &std::env::current_exe()?, on)
-    };
-    let written = tools.files(set).await?;
+    let set = move |login: &LoginItem| login.set(&std::env::current_exe()?, on);
+    let written = tools.login_item(set).await?;
     written.map_err(|e| ApiError::Failed(e.to_string()))
 }
 

@@ -5,22 +5,12 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub const APP_ID: &str = "live-translate";
+use lt_bootstrap::Locations;
 
-const ICON: &str = include_str!("../icons/live-translate.svg");
-const ICON_SYMBOLIC: &str = include_str!("../icons/live-translate-symbolic.svg");
+use super::{APP_ID, home_dir};
 
-/// `$var`, default `$HOME/fallback`.
-pub(crate) fn home_dir(var: &str, fallback: &str) -> io::Result<PathBuf> {
-    let get = |name| {
-        std::env::var_os(name)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
-    get(var)
-        .or_else(|| get("HOME").map(|home| home.join(fallback)))
-        .ok_or_else(|| io::Error::other(format!("neither {var} nor HOME is set")))
-}
+const ICON: &str = include_str!("../../icons/live-translate.svg");
+const ICON_SYMBOLIC: &str = include_str!("../../icons/live-translate-symbolic.svg");
 
 /// One `Exec` argument, quoted per the Desktop Entry spec (paths with spaces work).
 fn exec_arg(path: &Path) -> String {
@@ -84,32 +74,42 @@ pub fn install_from_env() -> io::Result<()> {
     )
 }
 
-fn autostart_file(config_home: &Path) -> PathBuf {
-    config_home.join(format!("autostart/{APP_ID}.desktop"))
-}
+/// The autostart entry of the user.
+#[derive(Debug, Clone)]
+pub struct LoginItem(PathBuf);
 
-/// On when the autostart entry exists and is not disabled.
-pub fn autostart_enabled(config_home: &Path) -> bool {
-    fs::read_to_string(autostart_file(config_home)).is_ok_and(|text| {
-        !text
-            .lines()
-            .map(str::trim)
-            .any(|line| line == "Hidden=true" || line == "X-GNOME-Autostart-enabled=false")
-    })
-}
+impl LoginItem {
+    pub fn of_user(locations: &Locations) -> Self {
+        Self::at(&locations.config_home)
+    }
 
-/// Adds or removes the autostart entry for `exe`, which starts it with the window hidden.
-pub fn set_autostart(config_home: &Path, exe: &Path, on: bool) -> io::Result<()> {
-    let file = autostart_file(config_home);
-    if on {
-        write(
-            &file,
-            &entry(exe, " --hidden", "X-GNOME-Autostart-enabled=true\n"),
-        )
-    } else {
-        match fs::remove_file(file) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+    /// Under `config_home`.
+    pub fn at(config_home: &Path) -> Self {
+        Self(config_home.join(format!("autostart/{APP_ID}.desktop")))
+    }
+
+    /// On when the entry exists and is not disabled.
+    pub fn enabled(&self) -> bool {
+        fs::read_to_string(&self.0).is_ok_and(|text| {
+            !text
+                .lines()
+                .map(str::trim)
+                .any(|line| line == "Hidden=true" || line == "X-GNOME-Autostart-enabled=false")
+        })
+    }
+
+    /// Adds or removes the entry for `exe`, which starts it with the window hidden.
+    pub fn set(&self, exe: &Path, on: bool) -> io::Result<()> {
+        if on {
+            write(
+                &self.0,
+                &entry(exe, " --hidden", "X-GNOME-Autostart-enabled=true\n"),
+            )
+        } else {
+            match fs::remove_file(&self.0) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            }
         }
     }
 }
@@ -158,12 +158,12 @@ mod tests {
     #[test]
     fn autostart_reflects_the_entry_and_its_disabling_keys() {
         let temp = tempfile::tempdir().unwrap();
-        let config = temp.path();
+        let item = LoginItem::at(temp.path());
         let exe = Path::new("/home/u/my apps/live-translate");
-        assert!(!autostart_enabled(config));
-        set_autostart(config, exe, true).unwrap();
-        assert!(autostart_enabled(config));
-        let file = autostart_file(config);
+        assert!(!item.enabled());
+        item.set(exe, true).unwrap();
+        assert!(item.enabled());
+        let file = temp.path().join("autostart/live-translate.desktop");
         let text = fs::read_to_string(&file).unwrap();
         assert_eq!(
             exec_line(&text),
@@ -172,20 +172,21 @@ mod tests {
         assert!(text.contains("X-GNOME-Autostart-enabled=true"));
 
         fs::write(&file, format!("{text}Hidden=true\n")).unwrap();
-        assert!(!autostart_enabled(config));
+        assert!(!item.enabled());
         fs::write(&file, text.replace("enabled=true", "enabled=false")).unwrap();
-        assert!(!autostart_enabled(config));
+        assert!(!item.enabled());
 
-        set_autostart(config, exe, false).unwrap();
+        item.set(exe, false).unwrap();
         assert!(!file.exists());
-        set_autostart(config, exe, false).unwrap();
+        item.set(exe, false).unwrap();
     }
 
     #[test]
     fn a_failed_write_leaves_the_option_off() {
         let temp = tempfile::tempdir().unwrap();
         fs::write(temp.path().join("autostart"), "not a directory").unwrap();
-        assert!(set_autostart(temp.path(), Path::new("/x"), true).is_err());
-        assert!(!autostart_enabled(temp.path()));
+        let item = LoginItem::at(temp.path());
+        assert!(item.set(Path::new("/x"), true).is_err());
+        assert!(!item.enabled());
     }
 }

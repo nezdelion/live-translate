@@ -1,0 +1,32 @@
+import { T } from "model.slint";
+
+/// The tray icon on the systems where it is one of Slint.
+export component TrayIcon inherits SystemTrayIcon {
+    in property <image> picture;
+    in property <string> state;
+    in property <bool> running;
+    callback open();
+    callback start();
+    callback stop();
+    callback quit();
+
+    icon: root.picture;
+    tooltip: root.state;
+    clicked => { root.open(); }
+    Menu {
+        MenuItem {
+            title: T.t("open");
+            activated => { root.open(); }
+        }
+        MenuItem {
+            title: root.running ? T.t("stop") : T.t("start");
+            activated => {
+                if root.running { root.stop(); } else { root.start(); }
+            }
+        }
+        MenuItem {
+            title: T.t("quit");
+            activated => { root.quit(); }
+        }
+    }
+}

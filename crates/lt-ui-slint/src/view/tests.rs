@@ -420,6 +420,55 @@ fn start_behavior_is_switched() {
     assert_eq!(ui.sent(), sent);
 }
 
+#[test]
+fn without_virtual_devices_the_window_offers_only_what_works() {
+    let ui = Ui::new(View {
+        loaded: true,
+        manual_setup: true,
+        commands: lt_engine::MANUAL_SETUP.map(Into::into).into(),
+        ..View::default()
+    });
+    let t = ui.t;
+    let commands = || {
+        ElementHandle::find_by_accessible_label(&ui.w, t.command)
+            .map(|e| e.accessible_value().unwrap_or_default().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert!(ui.find(t.nothing_set_up).is_some());
+    assert_eq!(commands(), lt_engine::MANUAL_SETUP);
+    assert!(ui.find(t.set_up).is_none());
+
+    ui.refresh(View {
+        manual_setup: true,
+        ..samples::stopped()
+    });
+    assert_eq!(commands(), [""; 0]);
+    assert!(ui.find(t.start).is_some());
+    for button in [t.add_translation, t.connect_apps] {
+        assert!(ui.find(button).is_none(), "{button}");
+    }
+    ui.click(t.settings);
+    assert!(ui.find(t.launch_at_login).is_some());
+    assert!(ui.find(t.another_profile).is_none());
+}
+
+#[test]
+fn only_an_input_that_is_gone_is_called_missing() {
+    let mut view = samples::running();
+    view.rows[2].lt_device = None;
+    view.rows[2].from = Some("CABLE Output".into());
+    let ui = Ui::new(view.clone());
+    ui.click("TV: options");
+    assert!(
+        ui.find("Sound path: CABLE Output → System output")
+            .is_some()
+    );
+    view.rows[2].from = None;
+    ui.refresh(view);
+    let missing = format!("Sound path: {} → System output", ui.t.missing_device);
+    assert!(ui.find(&missing).is_some());
+}
+
 // ---------------------------------------------------------------- a new view every 2 s
 
 /// Differs from `running` in every row.

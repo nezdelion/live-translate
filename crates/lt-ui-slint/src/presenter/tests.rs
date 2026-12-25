@@ -88,7 +88,7 @@ key = "paid"
 
 fn desktop(root: &Path) -> Desktop {
     Desktop {
-        config_home: root.join("config"),
+        login: LoginItem::at(&root.join("config")),
         locale_language: Some("ru".into()),
     }
 }
@@ -271,7 +271,7 @@ async fn a_call_and_a_tv_are_rows_in_config_order() {
         .map(|r| {
             (
                 r.caption.clone(),
-                r.from.as_str(),
+                r.from.as_deref().unwrap(),
                 r.to.as_deref(),
                 r.language.as_str(),
                 r.key.as_str(),
@@ -729,7 +729,9 @@ async fn new_headphones_get_the_translation_and_the_original() {
 async fn a_new_microphone_gives_the_original_too() {
     let mut rig = Rig::running().await;
     rig.edit("speak", Edit::Microphone("mic2".into()));
-    let view = rig.until(|v| row(v, "speak").from == "mic2").await;
+    let view = rig
+        .until(|v| row(v, "speak").from.as_deref() == Some("mic2"))
+        .await;
     assert_eq!(row(&view, "speak").original_problem, None);
     assert_eq!(rig.passthrough_target("lt_speak"), "mic2");
 }

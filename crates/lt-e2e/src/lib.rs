@@ -25,6 +25,7 @@
 //! [`Recorder::wait_linked`]) and recorded time ([`Recorder::wait_recorded`]).
 //!
 //! ```no_run
+//! # #[cfg(target_os = "linux")] {
 //! use std::time::Duration;
 //! use lt_e2e::{AudioServer, Fake, Sandbox, Script, Signal};
 //!
@@ -61,7 +62,10 @@
 //! output.wait_recorded(sent, sent + SECOND, 5 * SECOND);
 //! output.stop().check_silent(sent + SECOND / 5, sent + SECOND).unwrap();
 //! # let _ = session;
+//! # }
 //! ```
+
+#![cfg(target_os = "linux")]
 
 pub mod analysis;
 mod audio;

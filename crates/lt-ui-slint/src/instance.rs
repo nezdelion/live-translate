@@ -1,10 +1,9 @@
 //! Single instance per user: an exclusive lock held for the process lifetime decides the
 //! owner; a local socket next to it carries `show-window` from later launches.
 
-use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::future::Future;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,6 +35,50 @@ pub fn dir() -> io::Result<PathBuf> {
         .join("ui"))
 }
 
+fn bind(socket: &Path) -> io::Result<Listener> {
+    ListenerOptions::new()
+        .name(socket.to_fs_name::<GenericFilePath>()?)
+        .create_tokio()
+}
+
+#[cfg(unix)]
+mod system {
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::{Listener, Path, bind, fs, io};
+
+    pub fn create_private_dir(dir: &Path) -> io::Result<()> {
+        fs::create_dir_all(dir)?;
+        fs::set_permissions(dir, Permissions::from_mode(0o700))
+    }
+
+    /// Replaces a socket left by a killed owner.
+    pub fn listen(socket: &Path) -> io::Result<Listener> {
+        match fs::remove_file(socket) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let listener = bind(socket)?;
+        fs::set_permissions(socket, Permissions::from_mode(0o600))?;
+        Ok(listener)
+    }
+}
+
+/// The folders of a user are private already, and a pipe leaves no file.
+#[cfg(windows)]
+mod system {
+    use super::{Listener, Path, bind, fs, io};
+
+    pub fn create_private_dir(dir: &Path) -> io::Result<()> {
+        fs::create_dir_all(dir)
+    }
+
+    pub fn listen(socket: &Path) -> io::Result<Listener> {
+        bind(socket)
+    }
+}
+
 /// The instance: holds the lock until the process ends.
 pub struct Owner {
     _lock: File,
@@ -44,8 +87,7 @@ pub struct Owner {
 
 /// Takes the lock in `dir`; `None` when another process holds it.
 pub fn acquire(dir: &Path) -> io::Result<Option<Owner>> {
-    fs::create_dir_all(dir)?;
-    fs::set_permissions(dir, Permissions::from_mode(0o700))?;
+    system::create_private_dir(dir)?;
     let lock = OpenOptions::new()
         .create(true)
         .write(true)
@@ -62,23 +104,15 @@ pub fn acquire(dir: &Path) -> io::Result<Option<Owner>> {
 }
 
 impl Owner {
-    /// Binds the socket, replacing one left by a killed owner, and answers every
-    /// `show-window` with `ok` when `show` has shown the window. Runs on the current
-    /// runtime for as long as the process lives.
+    /// Binds the socket and answers every `show-window` with `ok` when `show` has shown the
+    /// window. Runs on the current runtime for as long as the process lives.
     pub fn serve<F, Fut>(self, show: F) -> io::Result<()>
     where
         F: Fn() -> Fut + Send + Sync + 'static,
         Fut: Future<Output = bool> + Send + 'static,
     {
-        // Only the lock owner gets here, so the file is a leftover.
-        match fs::remove_file(&self.socket) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
-        let listener = ListenerOptions::new()
-            .name(self.socket.clone().to_fs_name::<GenericFilePath>()?)
-            .create_tokio()?;
-        fs::set_permissions(&self.socket, Permissions::from_mode(0o600))?;
+        // Only the lock owner gets here.
+        let listener = system::listen(&self.socket)?;
         let show = Arc::new(show);
         tokio::spawn(async move {
             let _owner = self;
@@ -179,6 +213,12 @@ mod tests {
 
     use super::*;
 
+    #[cfg(unix)]
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
     #[test]
     fn of_two_simultaneous_launches_one_becomes_the_owner() {
         let temp = tempfile::tempdir().unwrap();
@@ -195,8 +235,8 @@ mod tests {
             .collect();
         let owners: Vec<_> = launches.into_iter().map(|t| t.join().unwrap()).collect();
         assert_eq!(owners.iter().filter(|o| o.is_some()).count(), 1);
-        let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o700);
+        #[cfg(unix)]
+        assert_eq!(mode(&dir), 0o700);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -215,18 +255,15 @@ mod tests {
                 }
             })
             .unwrap();
-        let mode = fs::metadata(temp.path().join(SOCKET))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o600);
+        #[cfg(unix)]
+        assert_eq!(mode(&temp.path().join(SOCKET)), 0o600);
         activate(temp.path(), Instant::now() + CLIENT_DEADLINE)
             .await
             .unwrap();
         assert_eq!(shown.load(Ordering::SeqCst), 1);
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_leftover_socket_of_a_killed_owner_is_replaced() {
         let temp = tempfile::tempdir().unwrap();

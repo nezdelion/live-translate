@@ -5,6 +5,7 @@
 //! One module per requirement area. `harness` checks the harness itself; `fresh`,
 //! `repeat`, `runs` and `stops` hold one example test per kind for further scenarios.
 
+#![cfg(target_os = "linux")]
 // Times are `CLOCK_MONOTONIC` on one timeline; an underflow means a broken test and may
 // panic like any failed assertion.
 #![allow(clippy::unchecked_time_subtraction)]

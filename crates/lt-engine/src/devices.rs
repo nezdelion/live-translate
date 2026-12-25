@@ -18,6 +18,15 @@ fn platform(error: &PlatformError) -> ApiError {
     failed(error.to_string())
 }
 
+/// Refuses what needs virtual devices on a platform that cannot create them.
+pub(crate) fn check_virtual_devices(ctx: &Ctx) -> Result<(), ApiError> {
+    if ctx.devices.features().virtual_devices {
+        Ok(())
+    } else {
+        Err(failed("virtual devices are not supported on this system"))
+    }
+}
+
 fn presence(device: &Device, live: &[Endpoint]) -> Presence {
     let names = device.endpoint_names();
     let found = names
@@ -123,6 +132,7 @@ pub(crate) fn list(ctx: &Ctx) -> Result<DeviceList, ApiError> {
 
 /// Regenerates the persistence file from the config and reports orphans.
 pub(crate) fn reconcile(ctx: &Ctx) -> Result<DeviceList, ApiError> {
+    check_virtual_devices(ctx)?;
     let tx = ctx.store.begin()?;
     let config = tx.config()?;
     wait(ctx.devices.write_persistence(&config.devices)).map_err(|e| platform(&e))?;
@@ -175,6 +185,7 @@ fn save(ctx: &Ctx, tx: &Tx, before: &Config, after: &Config) -> Result<(), ApiEr
 }
 
 pub(crate) fn add(ctx: &Ctx, device: &Device) -> Result<(), ApiError> {
+    check_virtual_devices(ctx)?;
     let tx = ctx.store.begin()?;
     let before = tx.config()?;
     if before.device(&device.id).is_some() {
@@ -210,6 +221,7 @@ pub(crate) fn add(ctx: &Ctx, device: &Device) -> Result<(), ApiError> {
 }
 
 pub(crate) fn persist(ctx: &Ctx, id: &str, persist: bool) -> Result<(), ApiError> {
+    check_virtual_devices(ctx)?;
     let tx = ctx.store.begin()?;
     let before = tx.config()?;
     let mut after = before.clone();
@@ -371,6 +383,9 @@ pub(crate) async fn ensure(
         }
     }
     let created_any = !missing.is_empty();
+    if created_any {
+        check_virtual_devices(ctx)?;
+    }
     for (device, partial) in missing {
         if partial {
             // Partly there: rebuild it.
@@ -444,6 +459,7 @@ pub(crate) fn edit_passthrough(
     id: &str,
     edit: PassthroughEdit<'_>,
 ) -> Result<Vec<String>, ApiError> {
+    check_virtual_devices(ctx)?;
     let tx = ctx.store.begin()?;
     let before = tx.config()?;
     let old_dev = before
@@ -562,8 +578,11 @@ pub(crate) fn edit_passthrough(
 
 /// Restores every managed passthrough stream to 100% under the state lock when no run is
 /// active (an unreadable run lease counts as active and changes nothing). Creates no files.
-/// Returns the first failure after trying them all.
+/// Returns the first failure after trying them all. Without virtual devices nothing is to restore.
 pub(crate) fn restore_passthrough(ctx: &Ctx) -> Result<(), ApiError> {
+    if !ctx.devices.features().virtual_devices {
+        return Ok(());
+    }
     let _guard = ctx.store.host.state_lock().map_err(host_error)?;
     match ctx.store.host.active_run() {
         Ok(None) => {}

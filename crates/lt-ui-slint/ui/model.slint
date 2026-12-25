@@ -91,6 +91,9 @@ export global MainState {
     in property <string> button;
     in property <bool> button-enabled;
     in property <bool> has-profile;
+    in property <bool> can-add;
+    /// That set up the first translation, where the app cannot do it.
+    in property <[string]> commands;
     in property <Message> problem;
     in property <[RowView]> rows;
     in property <string> cost;
@@ -231,6 +234,7 @@ export global SettingsState {
     in property <string> start-error;
     in property <string> start-detail;
 
+    in property <bool> can-set-up;
     callback set-up-another();
     callback delete-profile(name: string);
     callback check-key(name: string);

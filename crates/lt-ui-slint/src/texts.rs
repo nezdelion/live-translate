@@ -73,6 +73,8 @@ texts! {
     start_hint: "Press Start to begin.", "Нажмите «Старт», чтобы начать.";
     nothing_set_up: "Nothing is set up yet", "Пока ничего не настроено";
     nothing_set_up_hint: "A few questions, and translation is ready.", "Несколько вопросов, и перевод готов.";
+    by_hand_hint: "Set up the first translation with these commands in the terminal.", "Настройте первый перевод этими командами в терминале.";
+    command: "Command", "Команда";
     set_up: "Set up", "Настроить";
     microphone_on: "Your microphone is on for translation, even when the messenger mutes it.", "Переводчик слушает микрофон, даже если в мессенджере он выключен.";
     cost: "About ${} for this run (estimate)", "Примерно ${} за этот запуск (оценка)";

@@ -20,9 +20,10 @@ fn tier(tier: Tier) -> &'static str {
     }
 }
 
-pub fn devices(list: &DeviceList) -> String {
+/// `virtual_devices`: whether the system can have devices of its own.
+pub fn devices(list: &DeviceList, virtual_devices: bool) -> String {
     let mut text = String::new();
-    if list.devices.is_empty() {
+    if list.devices.is_empty() && virtual_devices {
         text.push_str(
             "no devices; add one with `lt devices add-speaker` or `lt devices add-mic`\n",
         );
@@ -66,7 +67,10 @@ pub fn devices(list: &DeviceList) -> String {
             );
         }
     }
-    text.push_str("\naudio endpoints:\n");
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text.push_str("audio endpoints:\n");
     for e in &list.endpoints {
         let kind = match e.kind {
             EndpointKind::Sink => "sink",

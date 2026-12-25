@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use lt_engine::MANUAL_SETUP;
 use lt_engine::api::{
     ApiError, DeviceList, DeviceStatus, DirectionState, Event, EventKind, FatalError, KeyInfo,
     Outcome, PassthroughLink, PassthroughReason, PassthroughStatus, RunEnd, RunId, RunStatus,
@@ -43,6 +44,7 @@ impl Phrase {
 }
 
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)]
 pub(super) struct Known {
     pub loaded: bool,
     pub catalog: Catalog,
@@ -70,6 +72,8 @@ pub(super) struct Known {
     /// The user asked to look for devices again.
     pub searching: bool,
     pub locale_language: Option<String>,
+    /// The system has no virtual devices, so the user sets everything up in the terminal.
+    pub manual_setup: bool,
     /// The latest run and its profile; the rest describes this run, also after its end.
     run_id: RunId,
     run_profile: Option<String>,
@@ -81,9 +85,10 @@ pub(super) struct Known {
 }
 
 impl Known {
-    pub fn new(locale_language: Option<String>) -> Self {
+    pub fn new(locale_language: Option<String>, manual_setup: bool) -> Self {
         Self {
             locale_language,
+            manual_setup,
             ..Self::default()
         }
     }
@@ -357,8 +362,33 @@ impl Known {
         }
     }
 
-    /// What users call endpoint `name`.
-    fn description(&self, name: &str) -> String {
+    /// Nothing to translate, and only the terminal can change that.
+    pub fn waits_for_setup(&self) -> bool {
+        let profile = self.catalog.active(self.picked.as_deref());
+        self.manual_setup && profile.is_none_or(|p| p.directions.is_empty())
+    }
+
+    /// What is left of [`MANUAL_SETUP`] to do.
+    fn commands(&self) -> Vec<String> {
+        if !self.loaded || !self.waits_for_setup() {
+            return Vec::new();
+        }
+        let [key, devices, profile, direction] = MANUAL_SETUP.map(str::to_owned);
+        let has_key = self.keys.iter().any(|k| matches!(k.value, Ok(Some(_))));
+        let mut commands = Vec::new();
+        if !has_key {
+            commands.push(key);
+        }
+        commands.push(devices);
+        match self.active() {
+            Some(name) => commands.push(direction.replace("<profile>", name)),
+            None => commands.extend([profile, direction]),
+        }
+        commands
+    }
+
+    /// What users call endpoint `name`; `None` when there is none.
+    fn endpoint(&self, name: &str) -> Option<String> {
         let list = self.devices.as_ref();
         list.and_then(|list| {
             let lt = list.devices.iter().find(|s| s.device.id == name);
@@ -366,7 +396,10 @@ impl Known {
             lt.map(|s| s.device.description.clone())
                 .or_else(|| endpoint().map(|e| e.description.clone()))
         })
-        .unwrap_or_else(|| name.to_owned())
+    }
+
+    fn description(&self, name: &str) -> String {
+        self.endpoint(name).unwrap_or_else(|| name.to_owned())
     }
 
     fn row(&self, d: &Direction) -> Row {
@@ -375,7 +408,7 @@ impl Known {
         Row {
             id: d.id.clone(),
             caption: self.caption(d),
-            from: self.description(&d.input),
+            from: self.endpoint(&d.input),
             to: d.output.as_deref().map(|name| self.description(name)),
             language: d.target_language.clone(),
             languages: self.languages_of(&d.key).map_or_default(listed),
@@ -490,6 +523,8 @@ impl Known {
         let new_key = profile.and_then(|p| new_row_key(p, &self.keys));
         View {
             loaded: self.loaded,
+            manual_setup: self.manual_setup,
+            commands: self.commands(),
             profiles: self
                 .catalog
                 .profiles

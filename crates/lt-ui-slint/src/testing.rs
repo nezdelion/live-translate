@@ -157,6 +157,8 @@ pub fn in_child(scenario: impl FnOnce(&Path)) -> Exited {
         ])
         .env_clear()
         .env(CHILD, root)
+        // Otherwise the texts are in the language of the system on macOS and Windows.
+        .env("LC_ALL", "en_US.UTF-8")
         .env("HOME", root)
         .env("TMPDIR", root)
         .env("XDG_CONFIG_HOME", root.join("config"))

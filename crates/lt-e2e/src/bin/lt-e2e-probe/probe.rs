@@ -31,7 +31,7 @@ use pw::stream::{StreamFlags, StreamRc, StreamState};
 use pw::types::ObjectType;
 use serde_json::json;
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("shim") && args.len() >= 3 {
         let code = lt_e2e::shim::main(Path::new(&args[1]), &args[2], &args[3..]);

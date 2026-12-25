@@ -15,7 +15,7 @@ use lt_core::audio::{CHUNK_SAMPLES, Chunk};
 use lt_core::config::{Device, DeviceKind, Provider};
 use lt_core::ports::{
     AudioBackend, BlockSource, CaptureEvent, CaptureStream, DeviceBackend, Endpoint, EndpointKind,
-    Guard, HostError, HostServices, ObservedDevices, Origin, OutputEvent, OutputEvents,
+    Features, Guard, HostError, HostServices, ObservedDevices, Origin, OutputEvent, OutputEvents,
     PassthroughControl, PassthroughStreamInfo, PlatformError, PlaybackEvents, PlaybackStream,
     PlaybackTarget, Resolved, RunInfo, RunLease, SecretError, SecretStore, SpeechOutput,
     SpeechOutputFactory, WriteOutcome,
@@ -625,6 +625,8 @@ pub struct FakeLoopback {
 
 #[derive(Default)]
 pub struct FakeDevices {
+    /// The platform cannot create virtual devices.
+    pub no_virtual_devices: AtomicBool,
     pub live: Mutex<Vec<Endpoint>>,
     pub loopbacks: Mutex<HashMap<String, Vec<FakeLoopback>>>,
     /// Device ids of every loopback ever made, including removed ones.
@@ -655,6 +657,13 @@ pub struct FakeDevices {
 }
 
 impl FakeDevices {
+    fn supported(&self) -> Result<(), PlatformError> {
+        if self.no_virtual_devices.load(Ordering::SeqCst) {
+            return Err(PlatformError::Unsupported);
+        }
+        Ok(())
+    }
+
     /// A foreign (unmanaged) endpoint.
     pub fn foreign(&self, name: &str, kind: EndpointKind) {
         lock(&self.live).push(Endpoint {
@@ -712,6 +721,13 @@ impl FakeDevices {
 
 #[async_trait]
 impl DeviceBackend for FakeDevices {
+    fn features(&self) -> Features {
+        Features {
+            virtual_devices: self.supported().is_ok(),
+            apps: false,
+        }
+    }
+
     async fn list(&self) -> Result<Vec<Endpoint>, PlatformError> {
         Ok(lock(&self.live).clone())
     }
@@ -758,6 +774,7 @@ impl DeviceBackend for FakeDevices {
     }
 
     async fn create(&self, device: &Device) -> Result<(), PlatformError> {
+        self.supported()?;
         let gate = lock(&self.create_gate).take();
         if let Some((entered, gate)) = gate {
             let _ = entered.send(());
@@ -828,6 +845,7 @@ impl DeviceBackend for FakeDevices {
     }
 
     async fn check_persistence(&self) -> Result<(), PlatformError> {
+        self.supported()?;
         if self.fail_persistence.load(Ordering::SeqCst) {
             return Err(PlatformError::Failed("injected persistence failure".into()));
         }
@@ -842,6 +860,7 @@ impl DeviceBackend for FakeDevices {
     }
 
     async fn write_persistence(&self, devices: &[Device]) -> Result<(), PlatformError> {
+        self.supported()?;
         if self.fail_persistence.load(Ordering::SeqCst) {
             return Err(PlatformError::Failed("injected persistence failure".into()));
         }
@@ -865,6 +884,7 @@ impl DeviceBackend for FakeDevices {
     }
 
     async fn snapshot_persistence(&self) -> Result<Option<Vec<u8>>, PlatformError> {
+        self.supported()?;
         #[cfg(target_os = "linux")]
         {
             let dir = lock(&self.persistence_dir).clone();
@@ -878,6 +898,7 @@ impl DeviceBackend for FakeDevices {
     }
 
     async fn restore_persistence(&self, bytes: Option<&[u8]>) -> Result<(), PlatformError> {
+        self.supported()?;
         #[cfg(target_os = "linux")]
         {
             let dir = lock(&self.persistence_dir).clone();
@@ -900,6 +921,7 @@ impl DeviceBackend for FakeDevices {
 #[async_trait]
 impl PassthroughControl for FakeDevices {
     async fn sync_passthroughs(&self, devices: &[Device]) -> Result<Vec<String>, PlatformError> {
+        self.supported()?;
         let mut changed = Vec::new();
         for device in devices {
             let Some(target) = &device.passthrough else {
@@ -937,6 +959,7 @@ impl PassthroughControl for FakeDevices {
     }
 
     async fn set_volume(&self, device_id: &str, volume: f64) -> Result<(), PlatformError> {
+        self.supported()?;
         if self.hang_set_volume.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
         }
@@ -962,6 +985,7 @@ impl PassthroughControl for FakeDevices {
     }
 
     async fn get_volumes(&self) -> Result<Vec<(String, f64)>, PlatformError> {
+        self.supported()?;
         let loopbacks = lock(&self.loopbacks);
         Ok(loopbacks
             .iter()
@@ -1071,7 +1095,7 @@ pub enum Fault {
     UncertainOld,
 }
 
-/// The real Linux host on a temp runtime dir, with injectable write faults.
+/// The real host on a temp runtime dir, with injectable write faults.
 type StateLockGate = (oneshot::Sender<()>, std::sync::mpsc::Receiver<()>);
 
 type ReleaseHook = Box<dyn FnOnce() + Send>;

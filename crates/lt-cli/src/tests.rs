@@ -1978,3 +1978,64 @@ async fn unreadable_secret_store_is_not_a_missing_setup() {
     let err = env.screen.err();
     assert_eq!(err.matches("keyring is locked").count(), 2, "{err}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_virtual_devices_a_direction_is_set_up_by_hand() {
+    let env = Env::with(None, "gemini-live");
+    env.devices.no_virtual_devices.store(true, Ordering::SeqCst);
+    for (name, description) in [("cable", "Cable"), ("headphones", "Headphones")] {
+        let sink = lt_engine::ports::EndpointKind::Sink;
+        add_endpoint(&env.devices, name, description, sink);
+    }
+    env.screen.interactive.store(true, Ordering::SeqCst);
+
+    assert_eq!(env.lt("devices add-speaker tv").await, FAILED);
+    assert_eq!(
+        env.screen.err(),
+        "error: virtual devices are not supported on this system"
+    );
+    assert!(!env.paths.config.exists());
+
+    // Neither command asks anything: a question without a scripted answer prints an error.
+    for (args, code) in [("setup", FAILED), ("run", USAGE), ("profiles list", OK)] {
+        lock(&env.screen.err).clear();
+        lock(&env.screen.out).clear();
+        assert_eq!(env.lt(args).await, code, "{args}");
+        let text = env.screen.out() + &env.screen.err();
+        for command in lt_engine::MANUAL_SETUP {
+            assert!(text.contains(command), "`{command}` not in: {text}");
+        }
+        assert!(!text.contains("end of input"), "{text}");
+        assert!(!text.contains("lt setup"), "{text}");
+    }
+
+    lock(&env.screen.out).clear();
+    assert_eq!(env.lt("devices list").await, OK);
+    let text = env.screen.out();
+    assert!(text.contains("cable") && !text.contains("add-"), "{text}");
+
+    // The commands it names work.
+    lock(&env.screen.secrets).push_back("work-value".into());
+    let values = [
+        ("<paid|free>", "paid"),
+        ("<key>", "work"),
+        ("<profile>", "tv"),
+        ("<id>", "tv"),
+        ("<input>", "cable"),
+        ("<output>", "headphones"),
+        ("<code>", "ru"),
+    ];
+    for command in lt_engine::MANUAL_SETUP {
+        let args = values
+            .iter()
+            .fold(command.to_owned(), |text, (name, value)| {
+                text.replace(name, value)
+            });
+        let code = env.lt(args.strip_prefix("lt ").unwrap()).await;
+        assert_eq!(code, OK, "`{args}` failed:\n{}", env.screen.err());
+    }
+    let running = env.spawn("run tv");
+    until(|| lock(&env.audio.feeds).contains_key("cable") || running.is_finished()).await;
+    env.screen.interrupt.notify_one();
+    assert_eq!(running.await.unwrap(), OK, "{}", env.screen.err());
+}

@@ -16,12 +16,12 @@ use async_trait::async_trait;
 use lt_core::api::PassthroughLink;
 use lt_core::config::{Device, DeviceKind, mic_play_sink};
 use lt_core::ports::{
-    DeviceBackend, Endpoint, EndpointKind, ObservedDevices, PassthroughControl,
+    DeviceBackend, Endpoint, EndpointKind, Features, ObservedDevices, PassthroughControl,
     PassthroughStreamInfo, PlatformError, WriteOutcome,
 };
 use serde::Deserialize;
 
-use super::host::atomic_write;
+use crate::host::atomic_write;
 
 /// Node property that marks endpoints and streams created by this app with their managed device id.
 const MANAGED: &str = "live-translate.managed";
@@ -776,6 +776,13 @@ fn persistence(devices: &[Device]) -> String {
 
 #[async_trait]
 impl DeviceBackend for PactlDevices {
+    fn features(&self) -> Features {
+        Features {
+            virtual_devices: true,
+            apps: false,
+        }
+    }
+
     async fn list(&self) -> Result<Vec<Endpoint>, PlatformError> {
         Ok(self
             .nodes()

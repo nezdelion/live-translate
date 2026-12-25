@@ -145,25 +145,14 @@ fn device_name(t: &Texts, name: &str, described: &str) -> String {
     }
 }
 
-fn route(t: &Texts, view: &View, row: &Row) -> String {
-    let (from, to) = match &row.device {
+fn route(t: &Texts, row: &Row) -> String {
+    let to = match &row.device {
         // Only system names are known.
         RowDevice::Unknown => return String::new(),
-        RowDevice::Microphone(name) => (
-            device_name(t, name, &row.from),
-            row.to.clone().unwrap_or_default(),
-        ),
-        RowDevice::Output(name) => {
-            let from_known = row.lt_device.is_some()
-                || view.microphones.iter().any(|e| e.description == row.from);
-            let from = if from_known {
-                &row.from
-            } else {
-                t.missing_device
-            };
-            (from.to_owned(), output_name(t, name.as_ref(), row))
-        }
+        RowDevice::Microphone(_) => row.to.clone().unwrap_or_default(),
+        RowDevice::Output(name) => output_name(t, name.as_ref(), row),
     };
+    let from = row.from.as_deref().unwrap_or(t.missing_device);
     format!("{from} → {to}")
 }
 
@@ -188,7 +177,7 @@ fn devices(t: &Texts, view: &View, row: &Row) -> Option<Choice<Edit>> {
             Some(outputs.map(Edit::Output))
         }
         RowDevice::Microphone(current) => {
-            let missing = device_name(t, current, &row.from);
+            let missing = row.from.as_deref().unwrap_or(t.missing_device).to_owned();
             let microphones = choices::devices(t, &view.microphones, Some(current), missing);
             Some(microphones.map(Edit::Microphone))
         }
@@ -219,7 +208,7 @@ fn row_view(t: &Texts, local: &Local, row: &Row, old: Option<&RowView>) -> RowVi
         language_label: label(t.row_language),
         more_label: label(t.row_more),
         caption: name.as_str().into(),
-        route: route(t, view, row).into(),
+        route: route(t, row).into(),
         language: languages(t, row).options(old.map(|o| &o.language)),
         language_code: row.language.to_uppercase().into(),
         enabled: row.enabled,
@@ -270,6 +259,7 @@ fn status(t: &Texts, view: &View) -> (Tone, &'static str, &'static str, &'static
     };
     match &view.control {
         _ if !view.loaded => (Tone::Quiet, "", "", ""),
+        _ if !view.commands.is_empty() => (Tone::Quiet, t.nothing_set_up, t.by_hand_hint, ""),
         Control::NoProfile => (
             Tone::Quiet,
             t.nothing_set_up,
@@ -325,6 +315,9 @@ pub fn show(w: &AppWindow, t: &Texts, local: &Local) {
     state.set_profiles(profiles.options(Some(&state.get_profiles())));
     state.set_several_profiles(view.profiles.len() > 1);
     state.set_has_profile(view.profile.is_some());
+    state.set_can_add(!view.manual_setup);
+    let commands = view.commands.iter().map(Into::into).collect();
+    state.set_commands(choices::strings(Some(&state.get_commands()), commands));
     let (tone, status, hint, button) = status(t, view);
     state.set_tone(tone);
     state.set_status(status.into());

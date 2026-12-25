@@ -135,7 +135,7 @@ export component SettingsPage inherits VerticalLayout {
                 text: SettingsState.profile-error;
                 detail: SettingsState.profile-detail;
             }
-            HorizontalLayout {
+            if SettingsState.can-set-up: HorizontalLayout {
                 alignment: start;
                 Button {
                     text: T.t("another_profile");

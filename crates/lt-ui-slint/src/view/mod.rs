@@ -22,8 +22,10 @@ use crate::texts::Texts;
 mod ui {
     slint::include_modules!();
 }
-pub use ui::AppWindow;
-use ui::{AppState, Page, Question, T};
+#[cfg(any(not(target_os = "linux"), test))]
+pub use ui::TrayIcon;
+use ui::{AppState, Page, Question};
+pub use ui::{AppWindow, T};
 
 #[derive(Default)]
 struct Local {

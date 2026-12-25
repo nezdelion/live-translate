@@ -10,7 +10,6 @@ mod rows;
 mod wizard;
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use futures_util::FutureExt;
@@ -33,6 +32,8 @@ pub use notices::Notification;
 pub use rows::NewRow;
 use wizard::{Action, Answers};
 pub use wizard::{Answer, Finish, KeyChoice, Step, Wizard};
+
+use crate::desktop::LoginItem;
 
 /// Clients and links of the devices change without events.
 const POLL: Duration = Duration::from_secs(2);
@@ -77,8 +78,7 @@ pub enum Command {
 /// What the presenter needs to know of the desktop.
 #[derive(Debug, Clone)]
 pub struct Desktop {
-    /// `$XDG_CONFIG_HOME`, for the autostart entry.
-    pub config_home: PathBuf,
+    pub login: LoginItem,
     pub locale_language: Option<String>,
 }
 
@@ -104,18 +104,19 @@ impl Presenter {
         let (commands, received) = mpsc::unbounded_channel();
         let (notify, notifications) = mpsc::unbounded_channel();
         let (sender, view) = watch::channel(View::default());
+        let manual_setup = !engine.features().virtual_devices;
         let worker = Worker {
             events: engine.subscribe(),
             tools: Tools {
                 engine: engine.clone(),
-                config_home: desktop.config_home,
+                login: desktop.login,
             },
             engine,
             commands: received,
             view: sender,
             notify,
             notices: Notices::default(),
-            known: Known::new(desktop.locale_language),
+            known: Known::new(desktop.locale_language, manual_setup),
             visible: false,
             wizard: None,
             wizard_key: None,
@@ -279,6 +280,10 @@ impl Worker {
                 _ = poll.tick(), if polls => {
                     if self.devices.running.is_none() {
                         self.devices.request(&self.engine);
+                    }
+                    // The user is doing it in the terminal.
+                    if self.known.waits_for_setup() && self.job.is_none() {
+                        self.queue.push_back(Job::Reload);
                     }
                 }
             }
@@ -463,6 +468,9 @@ impl Worker {
     // ------------------------------------------------------------ wizard and keys
 
     fn open_wizard(&mut self, names_profile: bool) {
+        if self.known.manual_setup {
+            return;
+        }
         if self.wizard.as_ref().is_none_or(|w| !w.saving()) {
             self.wizard = Some(Answers::new(names_profile));
             let engine = self.engine.clone();
@@ -577,6 +585,7 @@ impl Worker {
 
     fn done(&mut self, done: Done) {
         let starts = std::mem::take(&mut self.preparing);
+        let waited = self.known.waits_for_setup();
         self.known.loaded = true;
         match done.catalog {
             Ok(catalog) => {
@@ -588,6 +597,9 @@ impl Worker {
         self.outcome(done.outcome, starts);
         // Clients, links and volumes follow the change.
         self.devices.request(&self.engine);
+        if waited && !self.known.waits_for_setup() {
+            self.keys.request(&self.engine);
+        }
     }
 
     fn outcome(&mut self, outcome: Outcome, starts: bool) {
@@ -599,7 +611,7 @@ impl Worker {
                 self.known.restore_error = restored.err();
                 if needs_setup {
                     self.open_wizard(false);
-                } else if self.known.catalog.auto_start {
+                } else if self.known.catalog.auto_start && !self.known.waits_for_setup() {
                     self.start(self.known.active().map(str::to_owned));
                 }
             }

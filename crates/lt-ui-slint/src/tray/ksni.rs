@@ -5,7 +5,7 @@ use ksni::menu::StandardItem;
 use ksni::{Icon as Pixmap, OfflineReason, ToolTip};
 use tokio::sync::mpsc;
 
-use super::{Icon, Tray, TrayEvent, TrayState};
+use super::{Icon, SIZE, Tray, TrayEvent, TrayState, pixels};
 use crate::desktop::APP_ID;
 use crate::texts::Texts;
 
@@ -15,36 +15,11 @@ struct Item {
     events: mpsc::UnboundedSender<TrayEvent>,
 }
 
-const SIZE: i32 = 32;
-
-/// A dot in the state's colour: a hollow ring when stopped.
 fn pixmap(icon: Icon) -> Pixmap {
-    let (r, g, b) = match icon {
-        Icon::Stopped => (0x9a, 0x9a, 0x9a),
-        Icon::Working => (0x2e, 0xb8, 0x4e),
-        Icon::Attention => (0xf0, 0x9a, 0x1a),
-    };
-    let center = f64::from(SIZE - 1) / 2.0;
-    let mut data = Vec::new();
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let distance = (f64::from(x) - center).hypot(f64::from(y) - center);
-            let inside = if icon == Icon::Stopped {
-                (9.0..=13.0).contains(&distance)
-            } else {
-                distance <= 13.0
-            };
-            data.extend(if inside {
-                [0xff, r, g, b]
-            } else {
-                [0, 0, 0, 0]
-            });
-        }
-    }
     Pixmap {
-        width: SIZE,
-        height: SIZE,
-        data,
+        width: SIZE.into(),
+        height: SIZE.into(),
+        data: pixels(icon).flat_map(|[r, g, b, a]| [a, r, g, b]).collect(),
     }
 }
 

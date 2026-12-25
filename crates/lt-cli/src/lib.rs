@@ -12,9 +12,9 @@ use std::path::Path;
 use std::pin::Pin;
 
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
-use lt_engine::EngineHandle;
 use lt_engine::api::{AddKey, ApiError};
 use lt_engine::config::{Device, DeviceKind, Direction, Profile, Tier, mic_play_sink};
+use lt_engine::{EngineHandle, MANUAL_SETUP};
 
 pub use terminal::Terminal;
 
@@ -68,7 +68,8 @@ enum Command {
     /// Named API keys; values go to the system secret store, never on the command line.
     #[command(subcommand)]
     Keys(KeysCommand),
-    /// Saved translation profiles (create one with `lt setup`).
+    /// Saved translation profiles (create one with `add` and `add-direction` or, where virtual
+    /// devices are supported, with `lt setup`).
     #[command(subcommand)]
     Profiles(ProfilesCommand),
     /// The config file.
@@ -318,16 +319,22 @@ fn fail(console: &mut dyn Console, error: &ApiError) -> u8 {
     console.err(&format!("error: {error}"));
     match error {
         ApiError::RunElsewhere(_) => RUN_ELSEWHERE,
-        ApiError::NoDefaultProfile { profiles } => {
-            if profiles.is_empty() {
-                console.err("no profiles yet; create one with `lt setup`");
-            } else {
-                console.err(&format!("profiles: {}", profiles.join(", ")));
-            }
-            USAGE
-        }
         _ => FAILED,
     }
+}
+
+/// What to do without a profile.
+fn no_profiles(engine: &EngineHandle) -> String {
+    if engine.features().virtual_devices {
+        "no profiles yet; create one with `lt setup`".into()
+    } else {
+        format!("no profiles yet; create one with\n{}", manual_setup())
+    }
+}
+
+/// The commands to use instead of `lt setup`, one per line.
+fn manual_setup() -> String {
+    MANUAL_SETUP.map(|c| format!("  {c}")).join("\n")
 }
 
 /// Prints the outcome of a command that returns nothing.
@@ -414,7 +421,7 @@ async fn devices(engine: &EngineHandle, console: &mut dyn Console, command: Devi
     match command {
         DevicesCommand::List => match engine.devices().await {
             Ok(list) => {
-                console.out(&show::devices(&list));
+                console.out(&show::devices(&list, engine.features().virtual_devices));
                 OK
             }
             Err(e) => fail(console, &e),
@@ -698,7 +705,7 @@ async fn profiles(
     match command {
         ProfilesCommand::List => match engine.profiles().await {
             Ok(list) if list.is_empty() => {
-                console.out("no profiles yet; create one with `lt setup`");
+                console.out(&no_profiles(engine));
                 OK
             }
             Ok(list) => {

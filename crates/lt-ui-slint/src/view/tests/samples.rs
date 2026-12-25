@@ -62,7 +62,7 @@ fn row(id: &str, caption: Caption, language: &str, lt: &str, state: RowState) ->
     Row {
         id: id.into(),
         caption,
-        from: lt.into(),
+        from: Some(lt.into()),
         to: None,
         language: language.into(),
         languages: languages(),
@@ -98,7 +98,7 @@ pub fn running() -> View {
     };
     let mic = "LT · Translated mic";
     let speak = Row {
-        from: MICROPHONE.into(),
+        from: Some(MICROPHONE.into()),
         to: Some(mic.into()),
         device: RowDevice::Microphone("brio".into()),
         key: "free".into(),

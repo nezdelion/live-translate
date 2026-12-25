@@ -290,6 +290,14 @@ async fn offer_switch_empty_directions(
 /// Runs the guided setup. When `auto_start` is true (`lt run`), starts `main` without asking.
 #[allow(clippy::too_many_lines)]
 pub async fn run(engine: &EngineHandle, console: &mut dyn Console, auto_start: bool) -> u8 {
+    if !engine.features().virtual_devices {
+        console.err(&format!(
+            "error: the guided setup needs virtual devices, which are not supported on this \
+             system; set up a direction with\n{}",
+            crate::manual_setup()
+        ));
+        return FAILED;
+    }
     let profiles = match engine.profiles().await {
         Ok(p) => p,
         Err(e) => return fail(console, &e),

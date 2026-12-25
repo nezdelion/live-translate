@@ -41,9 +41,17 @@ fn verdict(wizard: &Wizard) -> Option<&KeyVerdict> {
     }
 }
 
+/// The first start with a stored key, once the keys and the devices are read.
+async fn paid() -> Rig {
+    let mut rig = Rig::open(PAID, |_, _| {});
+    rig.until(|v| !v.keys.is_empty() && !v.outputs.is_empty())
+        .await;
+    rig
+}
+
 /// The wizard of the first start at the output step, with speech from `mic` translated.
 async fn at_output() -> Rig {
-    let mut rig = Rig::open(PAID, |_, _| {});
+    let mut rig = paid().await;
     next(&mut rig).await;
     answer(&rig, Answer::Speech(true));
     answer(&rig, Answer::Microphone("mic".into()));
@@ -140,7 +148,7 @@ async fn another_profile_shares_the_devices_and_becomes_active() {
 
 #[tokio::test(start_paused = true)]
 async fn a_paid_key_is_named_so_before_the_user_goes_on() {
-    let mut rig = Rig::open(PAID, |_, _| {});
+    let mut rig = paid().await;
     let wizard = shown(&mut rig, |w| w.can_continue).await;
     assert_eq!(wizard.step, Step::Key);
     assert_eq!(wizard.tier, Some(Tier::Paid));
@@ -246,7 +254,7 @@ async fn a_key_pasted_after_the_endpoint_changed_is_the_one_used() {
 
 #[tokio::test(start_paused = true)]
 async fn listening_only_asks_for_no_microphone() {
-    let mut rig = Rig::open(PAID, |_, _| {});
+    let mut rig = paid().await;
     let wizard = next(&mut rig).await;
     assert_eq!(wizard.my_language.as_deref(), Some("ru"), "the locale");
     assert!(!wizard.speech);
@@ -334,6 +342,8 @@ async fn the_untranslated_voice_can_be_declined() {
 
     // The next time the device tells what was chosen.
     rig.send(Command::CloseWizard);
+    let declined = |r: &Row| r.id == "speak" && r.original == Original::Off;
+    rig.until(|v| v.rows.iter().any(declined)).await;
     rig.send(Command::SetUp);
     next(&mut rig).await;
     answer(&rig, Answer::Microphone("mic".into()));

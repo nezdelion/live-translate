@@ -1,21 +1,15 @@
 //! Build-only backends for platforms without an implementation: every operation is
 //! unsupported.
 
-use std::path::Path;
-
 use async_trait::async_trait;
 use lt_core::config::Device;
 use lt_core::ports::{
-    AudioBackend, BlockSource, CaptureStream, DeviceBackend, Endpoint, Guard, HostError,
-    HostServices, ObservedDevices, PassthroughControl, PlatformError, PlaybackEvents,
-    PlaybackStream, PlaybackTarget, RunInfo, RunLease, WriteOutcome,
+    AudioBackend, BlockSource, CaptureStream, DeviceBackend, Endpoint, Features, ObservedDevices,
+    PassthroughControl, PlatformError, PlaybackEvents, PlaybackStream, PlaybackTarget,
 };
 
 pub struct StubAudio;
 pub struct StubDevices;
-pub struct StubHost;
-
-const UNSUPPORTED: &str = "unsupported on this platform";
 
 #[async_trait]
 impl AudioBackend for StubAudio {
@@ -36,6 +30,13 @@ impl AudioBackend for StubAudio {
 
 #[async_trait]
 impl DeviceBackend for StubDevices {
+    fn features(&self) -> Features {
+        Features {
+            virtual_devices: false,
+            apps: false,
+        }
+    }
+
     async fn list(&self) -> Result<Vec<Endpoint>, PlatformError> {
         Err(PlatformError::Unsupported)
     }
@@ -88,24 +89,6 @@ impl PassthroughControl for StubDevices {
     }
 }
 
-impl HostServices for StubHost {
-    fn acquire_run_lease(&self, _: &RunInfo) -> Result<Box<dyn RunLease>, HostError> {
-        Err(HostError::Failed(UNSUPPORTED.into()))
-    }
-
-    fn active_run(&self) -> Result<Option<RunInfo>, HostError> {
-        Err(HostError::Failed(UNSUPPORTED.into()))
-    }
-
-    fn state_lock(&self) -> Result<Box<dyn Guard>, HostError> {
-        Err(HostError::Failed(UNSUPPORTED.into()))
-    }
-
-    fn atomic_write(&self, _: &Path, _: &[u8]) -> WriteOutcome {
-        WriteOutcome::NotCommitted(UNSUPPORTED.into())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,11 +136,5 @@ mod tests {
             )
             .await;
         assert!(matches!(playback, Err(PlatformError::Unsupported)));
-        assert!(StubHost.state_lock().is_err());
-        assert!(StubHost.active_run().is_err());
-        assert!(matches!(
-            StubHost.atomic_write(Path::new("x"), b""),
-            WriteOutcome::NotCommitted(_)
-        ));
     }
 }

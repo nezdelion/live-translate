@@ -68,6 +68,7 @@ async fn a_second_launch_asks_the_running_instance_to_show_the_window_and_exits_
     assert_eq!(shown.load(Ordering::SeqCst), 3);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_second_launch_exits_non_zero_when_the_instance_never_answers() {
     let temp = tempfile::tempdir().unwrap();
@@ -76,6 +77,8 @@ fn a_second_launch_exits_non_zero_when_the_instance_never_answers() {
     // Accepts connections but never answers.
     let _listener = std::os::unix::net::UnixListener::bind(dir.join("ui.sock")).unwrap();
 
+    // macOS checks a new program at its first start, which takes seconds.
+    run(command(temp.path()).arg("--unknown"));
     let (output, elapsed) = run(&mut command(temp.path()));
     assert!(!output.status.success(), "{output:?}");
     assert!(
@@ -85,6 +88,7 @@ fn a_second_launch_exits_non_zero_when_the_instance_never_answers() {
     assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn install_desktop_writes_the_files_and_exits_without_ui() {
     let temp = tempfile::tempdir().unwrap();

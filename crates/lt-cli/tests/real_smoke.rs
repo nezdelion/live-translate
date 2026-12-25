@@ -12,6 +12,8 @@
 //! PipeWire under a temp dir, as in the suite; the speech sample is synthesized by
 //! `espeak-ng` from a public-domain text, so no recording is kept in the repository.
 
+#![cfg(target_os = "linux")]
+
 use std::path::PathBuf;
 use std::time::Duration;
 

@@ -128,8 +128,8 @@ async fn my_voice_is_offered_until_the_profile_translates_it() {
     assert!(!view.new_row.my_voice);
     let speak = row(&view, "speak");
     assert_eq!(
-        (&speak.caption, speak.from.as_str()),
-        (&Caption::TheyHearMe, "mic2")
+        (&speak.caption, speak.from.as_deref()),
+        (&Caption::TheyHearMe, Some("mic2"))
     );
     // The device is shared, its original follows the microphone of the row.
     assert_eq!(rig.devices().await.len(), 3);
@@ -322,4 +322,105 @@ async fn the_kind_of_a_row_is_unknown_until_the_devices_are_read() {
     rig.env.devices.fail_observe.store(true, Ordering::SeqCst);
     let view = rig.until(|v| v.problem.is_some()).await;
     assert_eq!(row(&view, "speak").device, known);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_input_is_there_whoever_made_it() {
+    let config = CONFIG.replace("input = \"lt_listen_2\"", "input = \"cable\"");
+    let mut rig = Rig::new(&config).await;
+    assert_eq!(row(&rig.view.borrow(), "listen_2").from, None);
+    rig.env.devices.foreign("cable", EndpointKind::Sink);
+    rig.send(Command::Visible(true));
+    let view = rig.until(|v| row(v, "listen_2").from.is_some()).await;
+    assert_eq!(row(&view, "listen_2").from.as_deref(), Some("cable"));
+}
+
+// ---------------------------------------------------------------- without virtual devices
+
+fn without_virtual_devices(config: &str) -> Rig {
+    Rig::open(config, |env, _| {
+        env.devices.no_virtual_devices.store(true, Ordering::SeqCst);
+    })
+}
+
+/// A profile between real devices only.
+const BY_HAND: &str = r#"
+[providers.p]
+kind = "fake"
+
+[keys.paid]
+provider = "p"
+tier = "paid"
+env_var = "PAID"
+
+[[profiles]]
+name = "main"
+[[profiles.directions]]
+id = "speak"
+input = "mic"
+target_language = "en"
+key = "paid"
+output = "headphones"
+"#;
+
+#[tokio::test(start_paused = true)]
+async fn the_first_start_without_virtual_devices_waits_for_the_terminal() {
+    let mut rig = without_virtual_devices("");
+    rig.send(Command::Visible(true));
+    rig.until(|v| v.loaded).await;
+    let view = rig.settled().await;
+    assert!(view.manual_setup);
+    assert_eq!((view.wizard, view.problem), (None, None));
+
+    Layout::new(rig.temp.path()).write_config(BY_HAND);
+    let view = rig.until(|v| v.rows.len() == 1 && !v.keys.is_empty()).await;
+    assert_eq!(view.rows[0].from.as_deref(), Some("mic"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_profile_without_virtual_devices_runs_without_a_warning() {
+    let mut rig = without_virtual_devices(BY_HAND);
+    rig.until(|v| v.control == Control::Start).await;
+    rig.send(Command::Start);
+    let view = rig
+        .until(|v| v.rows[0].state == RowState::WaitingForSpeech)
+        .await;
+    assert_eq!((view.wizard, view.problem), (None, None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn deleting_the_last_profile_without_virtual_devices_opens_no_wizard() {
+    let mut rig = without_virtual_devices(BY_HAND);
+    rig.until(|v| v.profile.is_some()).await;
+    rig.send(Command::DeleteProfile("main".into()));
+    rig.until(|v| v.profile.is_none()).await;
+    let view = rig.settled().await;
+    assert_eq!((view.wizard, view.problem), (None, None));
+    assert_eq!(view.control, Control::NoProfile);
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_translation_there_is_nothing_to_start_with_the_app() {
+    let mut rig = without_virtual_devices("auto_start = true\n");
+    rig.until(|v| v.loaded).await;
+    let view = rig.settled().await;
+    assert_eq!((view.wizard, view.problem), (None, None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_commands_are_those_still_to_run() {
+    let (config, _) = BY_HAND.split_once("[[profiles.directions]]").unwrap();
+    let mut rig = without_virtual_devices(&format!("{config}directions = []\n"));
+    let view = rig.until(|v| v.loaded && !v.keys.is_empty()).await;
+    let direction = "lt profiles add-direction main <id> --input <input> --language <code> \
+                     --key <key> --output <output>";
+    assert_eq!(view.commands, ["lt devices list", direction]);
+
+    let mut rig = without_virtual_devices("");
+    let view = rig.until(|v| v.loaded).await;
+    assert_eq!(view.commands, lt_engine::MANUAL_SETUP);
+
+    let mut rig = without_virtual_devices(BY_HAND);
+    let view = rig.until(|v| v.loaded).await;
+    assert_eq!(view.commands, [""; 0]);
 }

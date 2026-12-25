@@ -156,6 +156,7 @@ async fn a_secret_that_stays_after_its_key_is_told() {
 
 // ---------------------------------------------------------------- start behavior
 
+#[cfg(target_os = "linux")]
 #[tokio::test(start_paused = true)]
 async fn launch_at_login_adds_and_removes_the_autostart_entry() {
     let mut rig = Rig::new(CONFIG).await;
