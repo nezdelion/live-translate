@@ -389,6 +389,13 @@ pub fn run(
         eprintln!("error: single-instance socket: {e}");
         return ExitCode::FAILURE;
     }
+    #[cfg(target_os = "macos")]
+    {
+        let app = app.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            crate::desktop::on_reopen(move || app.show(None));
+        });
+    }
     if let Err(e) = slint::run_event_loop_until_quit() {
         eprintln!("error: {e}");
     }

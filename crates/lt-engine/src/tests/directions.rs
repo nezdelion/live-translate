@@ -346,6 +346,38 @@ async fn late_fatal_of_older_generation_does_not_stop_restarted_direction() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_direction_waiting_for_its_capture_can_be_turned_off_and_stopped() {
+    // On macOS opening a capture waits for the user to answer about the microphone.
+    let quick = Duration::from_secs(1);
+    let h = multi_harness();
+    h.engine
+        .start(StartRequest::Profile("home".into()))
+        .await
+        .unwrap();
+    let set = |on| h.engine.set_direction_enabled("home", "tv", on);
+    set(false).await.unwrap();
+    h.audio.hang_open.store(true, Ordering::SeqCst);
+    set(true).await.unwrap();
+    wait_dir_state(&h, "tv", DirectionState::Starting).await;
+    timeout(quick, set(false)).await.unwrap().unwrap();
+    timeout(quick, wait_dir_state(&h, "tv", DirectionState::Off))
+        .await
+        .unwrap();
+    set(true).await.unwrap();
+    wait_dir_state(&h, "tv", DirectionState::Starting).await;
+    assert!(timeout(quick, h.engine.stop()).await.unwrap().is_some());
+
+    // The same while the whole run is starting.
+    let engine = h.engine.clone();
+    let starting =
+        tokio::spawn(async move { engine.start(StartRequest::Profile("home".into())).await });
+    wait_dir_state(&h, "tv", DirectionState::Starting).await;
+    timeout(quick, set(false)).await.unwrap().unwrap();
+    assert!(timeout(quick, h.engine.stop()).await.unwrap().is_none());
+    assert!(timeout(quick, starting).await.unwrap().unwrap().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn run_end_rules_all_off_stays_active_and_error_restarts_on_off_on() {
     let h = multi_harness();
     h.engine

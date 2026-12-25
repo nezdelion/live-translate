@@ -42,6 +42,77 @@ Closing the window leaves the app and a running translation in the tray; quit fr
 the icon. On a desktop without a tray, such as GNOME without an extension for it, closing the
 window quits the app. The window is in Russian or English, after the locale of the system.
 
+## macOS
+
+macOS 12 or later. Live Translate cannot create virtual devices there: to translate the sound of
+other programs, install a loopback driver, which is an output and an input at once. For example
+[BlackHole](https://github.com/ExistentialAudio/BlackHole):
+
+```sh
+brew install blackhole-2ch
+```
+
+Restart the Mac after installing it.
+
+Build the app. This needs Rust and the command line tools of Xcode (`xcode-select --install`):
+
+```sh
+scripts/macos-bundle
+cargo install --locked --path crates/lt-cli
+```
+
+The script prints where the app is; drag it to Applications in Finder, which also replaces an
+older one.
+
+It has an icon in the menu bar and none in the Dock. Closing the window leaves it running; quit
+from the menu of the icon.
+
+There is no guided setup on macOS, so make the first profile with commands. `lt devices list`
+shows the names: `out:...` is an output, `in:...` a microphone, and a loopback driver is listed
+once, as an output. Put yours in place of `HEADPHONES` and the like, and keep the quotes.
+
+```sh
+lt keys add work --tier paid
+lt devices list
+lt config language en
+lt profiles add main
+lt profiles add-direction main video --input out:BlackHole2ch_UID --output "out:HEADPHONES" --key work
+lt run main
+```
+
+Then choose BlackHole as the output in the player or messenger, or in the sound settings of the
+system. Without `--output` the translation plays into the output of the system, except while that
+is a source of the translation.
+
+**Hearing the original.** What plays into BlackHole is silent for you. To hear it too, open Audio
+MIDI Setup, create a Multi-Output Device with your headphones and BlackHole, and choose it in the
+player. Name the headphones themselves in `--output`: the translation is not played into a
+combined device that contains its own source.
+
+**Your own speech in calls.** This needs a second loopback driver, such as `blackhole-16ch`:
+
+```sh
+lt profiles add-direction main me --input "in:MICROPHONE" --output out:BlackHole16ch_UID --language de --key work
+```
+
+Choose the second driver as the microphone in the messenger.
+
+**Microphone permission.** macOS asks for it at the first start of a translation, and it is
+needed for BlackHole too. If you refused, allow it in System Preferences, Security & Privacy,
+Privacy, Microphone (from macOS 13: System Settings, Privacy & Security, Microphone). For `lt` the
+permission belongs to the terminal it runs in.
+
+Settings are in `~/Library/Application Support/live-translate` and key values in the Keychain.
+
+Known limitations:
+
+- No virtual devices of its own, and no control over the volume of the original.
+- After a new build macOS may ask for the microphone and the Keychain again, because the app is
+  signed only for this Mac.
+- **Launch at login** remembers where the app is: turn it off and on after moving the app.
+- Cmd+Q ends the app at once, without the total of the run in the log.
+- Apple Silicon is checked by the compiler only.
+
 ## Usage of `lt`
 
 ```sh
@@ -268,7 +339,7 @@ The harness is the dev-only crate `lt-e2e` (see its crate docs); the tests are i
 | `lt-core`      | Pure domain: config model and validation, gate, pacing policy, cost, API types, port traits, opaque `Credential` |
 | `lt-dsp`       | Time-stretch and the paced speech output (`SpeechOutput` port)            |
 | `lt-gemini`    | `gemini-live` provider kind: Live WebSocket client, REST voices          |
-| `lt-platform`  | Audio and virtual device backends (Linux: PipeWire; other OS: stub)      |
+| `lt-platform`  | Audio and virtual device backends (Linux: PipeWire, macOS: Core Audio)   |
 | `lt-secrets`   | `SecretStore`: OS keyring with environment-variable fallback             |
 | `lt-engine`    | Engine actor: runs directions, config store, run lease, command/event API |
 | `lt-bootstrap` | Composition root: builds concrete backends, registers provider kinds     |
@@ -286,7 +357,8 @@ The harness is the dev-only crate `lt-e2e` (see its crate docs); the tests are i
 
 The rule is enforced by `crates/lt-bootstrap/tests/dependency_rule.rs`.
 `lt-e2e` may only be a dev-dependency. `unsafe` code is denied everywhere except
-`lt-platform`, `lt-dsp` and the `pre_exec` hook of `lt-e2e`'s process supervision.
+`lt-platform`, `lt-dsp`, the `pre_exec` hook of `lt-e2e`'s process supervision and the handler of
+one macOS event in `lt-ui-slint`.
 
 ## Checking a real key
 

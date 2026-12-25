@@ -3,7 +3,11 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(target_os = "macos", test))]
+mod macos;
+#[cfg(target_os = "macos")]
+mod reopen;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod stub;
 
 use std::io;
@@ -11,7 +15,11 @@ use std::path::PathBuf;
 
 #[cfg(target_os = "linux")]
 pub use linux::{LoginItem, install_from_env};
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+pub use macos::{BUNDLE_ID, LoginItem};
+#[cfg(target_os = "macos")]
+pub use reopen::on_reopen;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub use stub::LoginItem;
 
 pub const APP_ID: &str = "live-translate";
