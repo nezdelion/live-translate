@@ -30,6 +30,9 @@ const STREAM: &str = "live-translate.stream";
 /// Stream property identifying passthrough loopbacks.
 const ROLE: &str = "live-translate.role";
 const PASSTHROUGH_ROLE: &str = "passthrough";
+/// GNOME Settings lists every playing or recording stream as an app, except streams of volume
+/// controls, which it knows by this id. The volume of the original is set in this app.
+const HIDDEN_APP_ID: &str = "org.PulseAudio.pavucontrol";
 /// `PulseAudio` 100% volume constant (`PA_VOLUME_NORM`).
 const PA_VOLUME_NORM: f64 = 65536.0;
 /// Timeout for passthrough `pactl` volume/list commands; child is killed and reaped on expiry.
@@ -714,7 +717,7 @@ fn null_sink(name: &str, description: &str, managed: &str) -> Module {
 fn loopback_module(device: &Device) -> Option<Module> {
     let target = device.passthrough.as_deref()?;
     let props = format!(
-        "{MANAGED}={} {ROLE}={PASSTHROUGH_ROLE} node.linger=true node.dont-move=true node.dont-fallback=true state.restore-props=false",
+        "{MANAGED}={} {ROLE}={PASSTHROUGH_ROLE} application.id={HIDDEN_APP_ID} node.linger=true node.dont-move=true node.dont-fallback=true state.restore-props=false",
         device.id
     );
     let (source, sink) = match device.kind {
@@ -1332,6 +1335,13 @@ pulse.cmd = [
         assert!(text.contains("live-translate.role=passthrough"), "{text}");
         assert!(text.contains("node.linger=true"), "{text}");
         assert!(text.contains("state.restore-props=false"), "{text}");
+        // Both sides of both loopbacks are hidden from the desktop's list of apps.
+        assert_eq!(
+            text.matches("application.id=org.PulseAudio.pavucontrol")
+                .count(),
+            4,
+            "{text}"
+        );
     }
 
     #[test]

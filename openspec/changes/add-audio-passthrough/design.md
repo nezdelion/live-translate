@@ -20,7 +20,7 @@ Non-goals: guaranteeing that no original frame leaks at transitions; transaction
 
 - Speaker `<id>` with `passthrough = "<sink>"`: `module-loopback source=<id>.monitor sink=<sink>`.
 - Microphone `<id>` with `passthrough = "<source>"`: `module-loopback source=<source> sink=<id>_play`; translation and the original mix in the null sink, the virtual microphone carries both.
-- Both stream sides get `live-translate.managed=<id> live-translate.role=passthrough node.linger=true node.dont-move=true node.dont-fallback=true state.restore-props=false`, and `latency_msec=30`.
+- Both stream sides get `live-translate.managed=<id> live-translate.role=passthrough application.id=org.PulseAudio.pavucontrol node.linger=true node.dont-move=true node.dont-fallback=true state.restore-props=false`, and `latency_msec=30`. The `application.id` hides the streams from the list of apps in GNOME Settings, which skips only volume controls (by id), event streams and virtual streams; `media.role=event` would subject the original to the rules for notification sounds.
 
 Measured in review 1: without `node.linger` the module disappears when its target is missing at load or goes away. With the set above the link appears when a late target arrives, disappears and returns with it, and a new stream starts at 100% (no restored volume). The native `libpipewire-module-loopback` and `pw-cli` alternatives are dropped: `pw-cli load-module` loads into its own client and would need a long-lived owner.
 

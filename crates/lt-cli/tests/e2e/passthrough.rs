@@ -88,6 +88,17 @@ fn platform_loopback_lifecycle_persistence_and_repair() {
     )
     .unwrap();
 
+    // Both sides carry the id by which the desktop leaves them out of its list of apps.
+    let streams = audio.sample_passthrough_streams("lt_listen");
+    assert_eq!(streams.len(), 2, "{streams:?}");
+    for s in &streams {
+        assert_eq!(
+            s.properties.get("application.id").map(String::as_str),
+            Some("org.PulseAudio.pavucontrol"),
+            "{s:?}"
+        );
+    }
+
     // 2. Persistence across server restart at 100% (even if volume was lowered before restart).
     let si = audio
         .sample_passthrough_streams("lt_listen")
