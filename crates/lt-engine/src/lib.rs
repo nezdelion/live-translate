@@ -754,22 +754,6 @@ impl EngineHandle {
         .await
     }
 
-    pub async fn duplicate_profile(&self, name: &str, copy: &str) -> Result<(), ApiError> {
-        let (name, copy) = (name.to_owned(), copy.to_owned());
-        self.op(move |ctx| {
-            mutate(ctx, |c| {
-                if c.profiles.iter().any(|p| p.name == copy) {
-                    return Err(failed(format!("profile `{copy}` already exists")));
-                }
-                let mut duplicate = profile_mut(c, &name)?.clone();
-                duplicate.name = copy;
-                c.profiles.push(duplicate);
-                Ok(())
-            })
-        })
-        .await
-    }
-
     /// Deletes a profile, stopping it first if it runs here.
     pub async fn delete_profile(&self, name: &str) -> Result<(), ApiError> {
         if self.ask(Command::Running).await.flatten().as_deref() == Some(name) {

@@ -65,7 +65,7 @@ The system SHALL reject a profile on save when both directions use the same sour
 - **THEN** save fails with an error describing the loop
 
 ### Requirement: Profile create, update, rename, delete
-The system SHALL provide distinct create (fails if the name exists), update (fails if missing), rename, duplicate and delete operations. Rename and delete SHALL update the remembered last profile accordingly. Deleting an unknown profile SHALL fail, unless `--if-exists` is given (exit 0).
+The system SHALL provide distinct create (fails if the name exists), update (fails if missing), rename and delete operations. Rename and delete SHALL update the remembered last profile accordingly. Deleting an unknown profile SHALL fail, unless `--if-exists` is given (exit 0).
 
 #### Scenario: Delete running profile
 - **WHEN** the user deletes the profile that is currently running
