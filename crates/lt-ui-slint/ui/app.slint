@@ -72,7 +72,7 @@ export component AppWindow inherits Window {
             vertical-stretch: 0;
             if root.notice != "": Strip {
                 text: root.notice;
-                background: Look.field;
+                background: transparent;
                 ink: Look.dim;
             }
             if AppState.voice-warning != "": Strip { text: AppState.voice-warning; }

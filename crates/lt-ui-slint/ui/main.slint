@@ -3,12 +3,13 @@ import { Icon, Link, Look, Press, Words } from "look.slint";
 import { AppState, MainState, Page, T, Tone } from "model.slint";
 import { ScrollView } from "std-widgets.slint";
 import { RowCard } from "row.slint";
+import { Tones } from "widgets.slint";
 
 /// A message as wide as the window.
 export component Strip inherits Rectangle {
     in property <string> text;
     in property <string> detail;
-    in property <color> ink: Look.warning-text;
+    in property <color> ink: Tones.color(Tone.bad);
     background: Look.warning;
     VerticalLayout {
         padding: 10px;
@@ -23,8 +24,8 @@ export component Strip inherits Rectangle {
 
 export component MicrophoneNote inherits Strip {
     text: T.t("microphone_on");
-    background: Look.note;
-    ink: Look.note-text;
+    background: transparent;
+    ink: Look.dim;
 }
 
 component Problem inherits Strip {
@@ -47,32 +48,20 @@ component Problem inherits Strip {
 }
 
 component RunButton inherits Press {
-    property <color> ink: MainState.stops ? Look.stop-text : white;
     label: MainState.button;
     enabled: MainState.button-enabled;
     clicked => { MainState.press(); }
     min-width: 88px;
     height: 36px;
-    background: !root.enabled ? Look.fill-off
-        : MainState.stops ? (root.has-hover ? Look.stop-hover : Look.stop)
-        : root.has-hover ? Look.fill-hover : Look.fill;
+    background: !root.enabled ? Look.fill-off : root.has-hover ? Look.fill-hover : Look.fill;
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
-        spacing: 8px;
         alignment: center;
-        if MainState.has-profile: Icon {
-            width: 16px;
-            height: 16px;
-            cross-axis-self-alignment: center;
-            source: MainState.stops ? @image-url("../icons/stop.svg") : @image-url("../icons/play.svg");
-            colorize: root.ink;
-        }
         Text {
             text: root.label;
-            color: root.ink;
-            font-size: 15px;
-            font-weight: 500;
+            color: Look.fill-text;
+            font-size: 14px;
             vertical-alignment: center;
             accessible-role: none;
         }
@@ -84,34 +73,24 @@ component Bar inherits HorizontalLayout {
     spacing: 5px;
     min-height: 58px;
     if MainState.button != "": RunButton { cross-axis-self-alignment: center; }
-    HorizontalLayout {
+    VerticalLayout {
         cross-axis-self-alignment: center;
-        padding-left: 4px;
-        padding-right: 4px;
-        spacing: 9px;
+        padding-left: 5px;
+        padding-right: 5px;
         horizontal-stretch: 1;
-        Rectangle {
-            width: 9px;
-            height: 9px;
-            border-radius: 4.5px;
-            cross-axis-self-alignment: center;
-            background: Look.dot(MainState.tone);
+        Words {
+            text: MainState.status;
+            color: MainState.tone == Tone.quiet ? Look.text : Tones.color(MainState.tone);
+            font-size: 14px;
+            font-weight: 600;
         }
-        VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 1;
-            Words {
-                text: MainState.status;
-                color: Look.words(MainState.tone);
-            }
-            if MainState.cost != "": Words {
-                text: MainState.cost-short;
-                accessible-label: MainState.cost;
-                color: Look.dim;
-                font-size: 11px;
-                wrap: no-wrap;
-                Tooltip { text: @markdown("\{MainState.cost}"); }
-            }
+        if MainState.cost != "": Words {
+            text: MainState.cost-short;
+            accessible-label: MainState.cost;
+            color: Look.dim;
+            font-size: 11px;
+            wrap: no-wrap;
+            Tooltip { text: @markdown("\{MainState.cost}"); }
         }
     }
     if MainState.several-profiles: Pick {
@@ -120,9 +99,6 @@ component Bar inherits HorizontalLayout {
         min-width: 80px;
         max-width: 110px;
         list-width: 180px;
-        font-weight: 600;
-        arrow: Look.dim;
-        background: self.has-hover ? Look.hover : Look.field;
         label: T.t("profile");
         options: MainState.profiles;
         picked(i) => { MainState.pick-profile(i); }
@@ -185,6 +161,7 @@ export component MainPage inherits Rectangle {
         }
         bottom := VerticalLayout {
             vertical-stretch: 0;
+            if AppState.microphone-on: Rectangle { height: 1px; background: Look.line; }
             if AppState.microphone-on: MicrophoneNote { }
             if MainState.has-profile && MainState.can-add: Rectangle { height: 1px; background: Look.line; }
             if MainState.has-profile && MainState.can-add: HorizontalLayout {
@@ -193,8 +170,6 @@ export component MainPage inherits Rectangle {
                 padding-bottom: 5px;
                 alignment: space-between;
                 Link {
-                    has-icon: true;
-                    icon: @image-url("../icons/plus.svg");
                     label: T.t("add_translation");
                     clicked => { AppState.open(Page.add); }
                 }

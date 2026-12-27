@@ -4,12 +4,12 @@ use lt_engine::api::ApiError;
 use slint::{ComponentHandle, Model};
 
 use super::choices::{self, Choice};
-use super::ui::{AppWindow, MainState, Message, RowView, Source, Tone};
+use super::ui::{AppWindow, MainState, Message, RowView, Tone};
 use super::words::{caption, cause, details, pick};
 use super::{Local, Page, Screen};
 use crate::presenter::{
-    Caption, Cause, Command, Control, Edit, Original, OriginalProblem, Problem, Row, RowDevice,
-    RowState, View,
+    Cause, Command, Control, Edit, Original, OriginalProblem, Problem, Row, RowDevice, RowState,
+    View,
 };
 use crate::texts::{Texts, fill};
 use crate::tray::Icon;
@@ -136,14 +136,6 @@ fn trouble(row: &Row) -> bool {
     }
 }
 
-fn source(row: &Row) -> Source {
-    match (&row.caption, &row.device) {
-        (Caption::TheyHearMe, _) | (_, RowDevice::Microphone(_)) => Source::Microphone,
-        (Caption::Named(_), _) => Source::App,
-        (Caption::IHear | Caption::Translation, _) => Source::Headphones,
-    }
-}
-
 /// `described`, which is the bare system name of a device that is not connected.
 fn device_name(t: &Texts, name: &str, described: &str) -> String {
     if name == described {
@@ -221,7 +213,6 @@ fn row_view(t: &Texts, local: &Local, row: &Row, old: Option<&RowView>) -> RowVi
         language_label: label(t.row_language),
         more_label: label(t.row_more),
         caption: name.as_str().into(),
-        source: source(row),
         route: route(t, row).into(),
         language: languages(t, row).options(old.map(|o| &o.language)),
         language_code: row.language.to_uppercase().into(),

@@ -1,6 +1,7 @@
 import { Pick } from "lists.slint";
 import { Icon, Level, Link, Look, Press, RowSwitch, Words } from "look.slint";
-import { MainState, RowView, Source, T } from "model.slint";
+import { MainState, RowView, T, Tone } from "model.slint";
+import { Dot, Tones } from "widgets.slint";
 
 /// A label and what it names, in columns that are the same in every line.
 component Option inherits HorizontalLayout {
@@ -27,17 +28,13 @@ component OptionPick inherits Pick {
     preferred-width: 0px;
     horizontal-stretch: 180;
     list-width: 280px;
-    text-start: 9px;
-    background: Look.input;
-    border-width: 1px;
-    border-color: Look.input-line;
 }
 
 export component RowCard inherits Rectangle {
     in property <RowView> view;
     in property <bool> first;
     property <bool> pointed: title.has-hover || path.has-hover;
-    background: root.view.expanded ? Look.row-open : root.pointed ? Look.row-hover : transparent;
+    background: root.view.expanded ? Look.row-open : root.pointed ? Look.hover : transparent;
 
     function toggle() { MainState.expand(root.view.id); }
 
@@ -62,27 +59,27 @@ export component RowCard inherits Rectangle {
                         height: 18px;
                         cross-axis-self-alignment: center;
                         source: root.view.expanded ? @image-url("../icons/open.svg") : @image-url("../icons/closed.svg");
-                        colorize: root.view.expanded || title.has-hover ? Look.accent : Look.dim;
+                        colorize: Look.dim;
                     }
-                    Icon {
-                        cross-axis-self-alignment: center;
-                        source: root.view.saving ? @image-url("../icons/saving.svg")
-                            : root.view.source == Source.microphone ? @image-url("../icons/microphone.svg")
-                            : root.view.source == Source.headphones ? @image-url("../icons/headphones.svg")
-                            : @image-url("../icons/app.svg");
-                        colorize: root.view.enabled ? Look.source(root.view.tone) : Look.source-off;
-                        // In trouble the words are on the row.
+                    // In trouble the words are on the row.
+                    Rectangle {
+                        width: 20px;
+                        property <string> state: root.view.saving ? T.t("saving") : root.view.state;
+                        Dot {
+                            tone: root.view.tone;
+                            opacity: !root.view.enabled || root.view.saving ? 0.3 : root.view.tone == Tone.quiet ? 0.6 : 1;
+                        }
                         if !root.view.trouble: Rectangle {
-                            property <string> state: root.view.saving ? T.t("saving") : root.view.state;
+                            height: 20px;
                             accessible-role: image;
-                            accessible-label: self.state;
+                            accessible-label: state;
                             Tooltip { text: @markdown("\{state}"); }
                         }
                     }
                     Text {
                         horizontal-stretch: 1;
                         text: root.view.caption;
-                        color: root.pointed ? Look.accent : root.view.enabled ? Look.text : Look.source-off;
+                        color: root.view.enabled ? Look.text : Look.dim;
                         font-size: 15px;
                         font-weight: 600;
                         vertical-alignment: center;
@@ -99,13 +96,9 @@ export component RowCard inherits Rectangle {
                 horizontal-stretch: 0;
                 cross-axis-self-alignment: center;
                 searchable: true;
-                arrow-end: 10px;
                 short: root.view.language-code;
                 label: root.view.language-label;
                 options: root.view.language;
-                ink: Look.language-text;
-                arrow: Look.accent;
-                background: self.has-hover ? Look.language-hover : root.view.expanded ? Look.input : Look.language;
                 picked(i) => { MainState.pick-language(root.view.id, i); }
             }
             Rectangle { width: 9px; }
@@ -128,7 +121,7 @@ export component RowCard inherits Rectangle {
                 Words {
                     text: root.view.route;
                     accessible-label: T.t("route") + ": " + self.text;
-                    color: path.has-hover ? Look.accent : Look.dim;
+                    color: Look.dim;
                 }
             }
         }
@@ -140,13 +133,13 @@ export component RowCard inherits Rectangle {
             spacing: 2px;
             if root.view.trouble: Words {
                 text: root.view.state;
-                color: Look.words(root.view.tone);
+                color: Tones.color(root.view.tone);
                 font-weight: 500;
             }
             if root.view.hint != "": Words { text: root.view.hint; }
             if root.view.problem != "": Words {
                 text: root.view.problem;
-                color: Look.danger;
+                color: Tones.color(Tone.bad);
             }
             if root.view.detail != "": Words {
                 text: root.view.detail;
@@ -235,13 +228,15 @@ export component RowCard inherits Rectangle {
                 }
             }
             Rectangle { height: 6px; }
-            Rectangle { height: 1px; background: Look.row-line; }
+            Rectangle { height: 1px; background: Look.line; }
             Rectangle { height: 6px; }
             HorizontalLayout {
                 alignment: space-between;
+                // The words end where the lines above do.
+                padding-left: -10px;
+                padding-right: -10px;
                 Link {
                     label: T.t("remove_row");
-                    ink: Look.danger;
                     font-size: 13px;
                     clicked => { MainState.remove(root.view.id); }
                 }

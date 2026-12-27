@@ -33,7 +33,7 @@ speaker and, for your own speech, `LT · Translated mic` as the microphone. Then
 **Start translation**.
 
 The main window has a row for every translation: what is translated and where it plays; the
-color of its icon says whether it works. Press the name of a row for its device, key and the
+dot before its name says whether it works. Press the name of a row for its device, key and the
 original sound under the translation. **Add translation** adds another app, for example a TV,
 without stopping a call. **How to connect apps** repeats what to choose where. The button at
 the top right opens the settings: keys, profiles (sets of translations) and what happens at

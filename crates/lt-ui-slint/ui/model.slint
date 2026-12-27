@@ -4,9 +4,6 @@ export enum Page { main, add, connect, settings, wizard }
 
 export enum Tone { quiet, good, busy, bad }
 
-/// Where the sound of a row comes from.
-export enum Source { app, headphones, microphone }
-
 /// A list to choose from.
 export struct Options {
     names: [string],
@@ -52,7 +49,6 @@ export global AppState {
 export struct RowView {
     id: string,
     caption: string,
-    source: Source,
     /// Read aloud for the controls of the row.
     switch-label: string,
     language-label: string,

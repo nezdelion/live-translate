@@ -101,7 +101,7 @@ component Finder inherits Rectangle {
                         padding-right: 8px;
                         Text {
                             text: root.options.names[index];
-                            color: i == root.at ? white : Palette.foreground;
+                            color: i == root.at ? Look.fill-text : Palette.foreground;
                             vertical-alignment: center;
                             overflow: elide;
                             accessible-role: none;
@@ -224,13 +224,13 @@ export component LanguageChoice inherits Picker {
 export component Pick inherits Picker {
     /// Shown instead of the name, which is then in a tooltip.
     in property <string> short;
-    in property <color> ink: Look.text;
-    in property <color> arrow: root.ink;
-    in property <int> font-weight: 500;
     in property <length> text-start: 10px;
     in property <length> arrow-end: 9px;
     height: 34px;
-    border-radius: 8px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: Look.input-line;
+    background: root.has-hover ? Look.hover : Look.input;
 
     HorizontalLayout {
         padding-left: root.text-start;
@@ -239,9 +239,8 @@ export component Pick inherits Picker {
         Text {
             horizontal-stretch: 1;
             text: root.short != "" ? root.short : root.name;
-            color: root.ink;
+            color: Look.text;
             font-size: 14px;
-            font-weight: root.font-weight;
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;
@@ -251,7 +250,7 @@ export component Pick inherits Picker {
             height: 15px;
             cross-axis-self-alignment: center;
             source: @image-url("../icons/arrow-down.svg");
-            colorize: root.arrow;
+            colorize: Look.dim;
             accessible-role: none;
         }
     }

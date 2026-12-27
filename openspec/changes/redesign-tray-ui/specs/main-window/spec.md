@@ -15,7 +15,7 @@ The window SHALL show the directions of the active profile as rows in config ord
 - **THEN** it shows rows "I hear", "They hear me" and "TV", each with its language and state
 
 ### Requirement: Compact rows
-The main page SHALL fit a width of 336 logical pixels. A row SHALL show in one line the arrow that opens its options, the icon of the source, the caption, the language and the switch, and below the caption the route, always, also while translating. The caption and the route SHALL wrap when they do not fit. Only a hint, an action or an error SHALL add lines below the route. The arrow, the caption and the route SHALL open and close the options, and at most one row SHALL be open. The options SHALL take one line each with the label before the control, show the last phrase, and end with "Remove translation" and "Done".
+The main page SHALL fit a width of 336 logical pixels. A row SHALL show in one line the arrow that opens its options, a dot for the state, the caption, the language and the switch, and below the caption the route, always, also while translating. The caption and the route SHALL wrap when they do not fit. Only a hint, an action or an error SHALL add lines below the route. The arrow, the caption and the route SHALL open and close the options, and at most one row SHALL be open. The options SHALL take one line each with the label before the control, show the last phrase, and end with "Remove translation" and "Done".
 
 #### Scenario: Three translations
 - **WHEN** three rows are ready to start
@@ -91,16 +91,16 @@ Each row SHALL show one state by the priority in design.md, and in a non-working
 - **WHEN** the run ends because its only row failed
 - **THEN** the row keeps showing the error until the next start
 
-### Requirement: State icons
-The icon of a row SHALL tell its source: an application, headphones or a microphone. Its color SHALL tell the state: switched off, ready, working, busy or in trouble; while a change is saved another icon SHALL replace it. The words SHALL be in a tooltip and for screen readers. A state that needs the user, and a lost connection, SHALL be in words below the route.
+### Requirement: State dot
+The color of the dot of a row SHALL tell the state: switched off, ready, working, busy or in trouble; it SHALL be faint while a change is saved. The words SHALL be in a tooltip and for screen readers. A state that needs the user, and a lost connection, SHALL be in words below the route.
 
 #### Scenario: Working row
 - **WHEN** row "I hear" translates
-- **THEN** its icon is green, and pointing at it shows "Translating"
+- **THEN** its dot is green, and pointing at it shows "Translating"
 
 #### Scenario: Stopped row
 - **WHEN** nothing runs and row "I hear" is on
-- **THEN** its icon is blue, and pointing at it shows "Ready to start"
+- **THEN** its dot is grey, and pointing at it shows "Ready to start"
 
 ### Requirement: Language choice
 On a row the language SHALL be shown by its code, with the name in a tooltip and for screen readers; elsewhere by its name. The list of languages SHALL show names and have a search field that takes the typing at once and leaves the names that contain the typed text. The arrows SHALL only move the mark, Enter or a click SHALL pick, and Escape SHALL close the list without a change.
