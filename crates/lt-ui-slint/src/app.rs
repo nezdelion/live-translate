@@ -195,10 +195,10 @@ impl App {
                 notifier.show(notice, Box::new(move || app.show(None)));
             }
         });
-        let sized = app.clone();
+        let follow = app.clone();
         window.on_content_changed(move || {
-            if let Some(w) = sized.window.upgrade() {
-                sized.follow_content(&w);
+            if let Some(w) = follow.window.upgrade() {
+                follow.follow_content(&w);
             }
         });
         let close = app.clone();

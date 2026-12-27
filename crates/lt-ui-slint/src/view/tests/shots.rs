@@ -47,6 +47,7 @@ fn open_language(s: &Screen, typed: &str) {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn main_window() -> Vec<Shot> {
     let added = LtDevice {
         description: "LT · TV".into(),
