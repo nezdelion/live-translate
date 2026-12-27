@@ -31,6 +31,8 @@ Branch `feat/tray-ui` from `feat/engine-passthrough`. Each group ends with fmt, 
 - [x] 4.6 One line per row, option, key, profile and field; test the heights and the smallest window
 - [x] 4.7 Icons with tooltips for the usual states; test the icons and the tooltips
 - [x] 4.8 Language by code on the row, a list of languages with a search; test the search, the keys and a long list
+- [ ] 4.9 Compact main page of 336 px with the route on every row and options below it; the window follows its height; replaces the layout of 4.6 and 4.7
+- [ ] 4.10 Switch the original off from the options
 
 ## 5. Manual checks (user)
 

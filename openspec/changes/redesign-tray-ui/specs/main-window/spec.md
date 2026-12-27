@@ -15,15 +15,15 @@ The window SHALL show the directions of the active profile as rows in config ord
 - **THEN** it shows rows "I hear", "They hear me" and "TV", each with its language and state
 
 ### Requirement: Compact rows
-A row SHALL take one line: state, caption, the last phrase or else the route shortened to fit, language, options and switch. The phrases and routes of all rows SHALL start in one column. Only a hint, an action or an error SHALL add lines below. The options of a row SHALL take one line each with the label before the control, and show the route and the last phrase in full.
+The main page SHALL fit a width of 336 logical pixels. A row SHALL show in one line the arrow that opens its options, the icon of the source, the caption, the language and the switch, and below the caption the route, always, also while translating. The caption and the route SHALL wrap when they do not fit. Only a hint, an action or an error SHALL add lines below the route. The arrow, the caption and the route SHALL open and close the options, and at most one row SHALL be open. The options SHALL take one line each with the label before the control, show the last phrase, and end with "Remove translation" and "Done".
 
 #### Scenario: Three translations
-- **WHEN** three rows work in a window of 640×480
-- **THEN** all three are visible without scrolling
+- **WHEN** three rows are ready to start
+- **THEN** the page is 336×293 without the title bar and shows all three without scrolling
 
 #### Scenario: Row in trouble
 - **WHEN** the key of a row is rejected
-- **THEN** the hint and its button are below the line of that row, and the other rows keep one line
+- **THEN** the hint and its button are below the route of that row, and the other rows keep their height
 
 ### Requirement: Active profile
 The active profile SHALL be the running one, else the last one, else the first in the config. A profile picker SHALL be shown only when there are several. Picking a profile SHALL switch the run to it when one is active, and otherwise only show it.
@@ -62,11 +62,15 @@ When a row's output or microphone changes, and when a profile starts from the ap
 - **THEN** both the translation and the original play into the headphones
 
 ### Requirement: Original volume
-The options of a row SHALL have a slider for the original under the translation when the LT device has passthrough, else an action to turn passthrough on. Moving the slider SHALL NOT restart the translation.
+The options of a row SHALL have a switch for the original under the translation when the row has an LT device, and in the same line, while it is on, a slider with the percentage. Neither SHALL restart the translation. For a microphone the switch SHALL say that others hear the user's own voice.
 
 #### Scenario: Louder original
 - **WHEN** the user moves the slider of row "I hear" to 30% while translating
 - **THEN** the device's original volume becomes 30% and the direction is not restarted
+
+#### Scenario: Original off
+- **WHEN** the user switches the original of row "I hear" off while translating
+- **THEN** the device's passthrough is removed and the direction is not restarted
 
 ### Requirement: Row state
 Each row SHALL show one state by the priority in design.md, and in a non-working state one action or hint for that cause. While translating it SHALL show the last translated phrase of the run.
@@ -88,15 +92,15 @@ Each row SHALL show one state by the priority in design.md, and in a non-working
 - **THEN** the row keeps showing the error until the next start
 
 ### Requirement: State icons
-"Translating", "waiting for speech" and "no application connected" SHALL each be an icon on the row, and "switched off", "ready to start" and "starting" a dot, all without words on the row, with the words in a tooltip and for screen readers. Every other state SHALL be in words below the line of the row.
+The icon of a row SHALL tell its source: an application, headphones or a microphone. Its color SHALL tell the state: switched off, ready, working, busy or in trouble; while a change is saved another icon SHALL replace it. The words SHALL be in a tooltip and for screen readers. A state that needs the user, and a lost connection, SHALL be in words below the route.
 
 #### Scenario: Working row
 - **WHEN** row "I hear" translates
-- **THEN** it shows the icon and the last phrase, and pointing at the icon shows "Translating"
+- **THEN** its icon is green, and pointing at it shows "Translating"
 
 #### Scenario: Stopped row
 - **WHEN** nothing runs and row "I hear" is on
-- **THEN** it shows a grey dot, and pointing at the dot shows "Ready to start"
+- **THEN** its icon is blue, and pointing at it shows "Ready to start"
 
 ### Requirement: Language choice
 On a row the language SHALL be shown by its code, with the name in a tooltip and for screen readers; elsewhere by its name. The list of languages SHALL show names and have a search field that takes the typing at once and leaves the names that contain the typed text. The arrows SHALL only move the mark, Enter or a click SHALL pick, and Escape SHALL close the list without a change.
@@ -159,3 +163,11 @@ The window SHALL stay interactive during engine commands, network and audio oper
 #### Scenario: Slow key check
 - **WHEN** a key check takes 10 seconds
 - **THEN** other controls keep working meanwhile
+
+### Requirement: Window size
+On the main page the window SHALL be as high as the page needs, up to the height of the screen, and follow it when rows, options or messages change, until the user sizes the window; the rows SHALL scroll when they do not fit. The other pages SHALL have a size of their own, at least 640×480. The width of the main page and the size of the other pages SHALL be kept between openings and restarts.
+
+#### Scenario: Settings and back
+- **GIVEN** the main page is 336 wide
+- **WHEN** the user opens the settings and returns
+- **THEN** the settings are at least 640×480, and the main page has its former size

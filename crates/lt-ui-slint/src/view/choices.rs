@@ -2,12 +2,12 @@
 //! model would close an open list and lose the focus.
 
 use lt_engine::api::KeyInfo;
+use lt_engine::config::Tier;
 use lt_engine::ports::Endpoint;
 use lt_engine::provider::Language;
 use slint::{Model, ModelRc, SharedString, VecModel};
 
 use super::ui::Options;
-use super::words::key_kind;
 use crate::texts::Texts;
 
 /// Values with what the user reads for them.
@@ -137,7 +137,11 @@ pub fn outputs(
 }
 
 pub fn keys(t: &Texts, offered: &[KeyInfo], current: Option<&str>) -> Choice<String> {
-    let name = |k: &KeyInfo| format!("{} ({})", k.name, key_kind(t, k.tier).to_lowercase());
+    let kind = |tier| match tier {
+        Tier::Free => t.free_short,
+        Tier::Paid => t.paid_short,
+    };
+    let name = |k: &KeyInfo| format!("{} ({})", k.name, kind(k.tier));
     let items = offered.iter().map(|k| (k.name.clone(), name(k)));
     let current = current.map(str::to_owned);
     let missing = current.clone().unwrap_or_default();

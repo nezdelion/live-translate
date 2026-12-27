@@ -1,8 +1,8 @@
 // Standard widgets that always show what the app says: a choice of the user is reported and
 // shown once the app has taken it.
 
-import { Button, CheckBox, ComboBox, LineEdit, Palette, RadioGroup, ScrollView, Slider, Switch } from "std-widgets.slint";
-import { AppState, Options, Page, Sign, T, Tone } from "model.slint";
+import { Button, CheckBox, ComboBox, LineEdit, Palette, RadioGroup, ScrollView } from "std-widgets.slint";
+import { AppState, Options, Page, T, Tone } from "model.slint";
 
 export component Muted inherits Text {
     color: Palette.foreground.with-alpha(0.7);
@@ -47,31 +47,6 @@ export component Dot inherits Rectangle {
     background: Tones.color(root.tone);
 }
 
-/// The state of a row: a dot or an icon that says `text` when pointed at or read aloud. In
-/// trouble the words are on the row, so the dot is silent.
-export component StateSign inherits Rectangle {
-    in property <Sign> sign;
-    in property <Tone> tone;
-    in property <string> text;
-    property <bool> dot: root.sign == Sign.dot || root.sign == Sign.trouble;
-    width: 18px;
-    height: 18px;
-    if root.dot: Dot { tone: root.tone; }
-    if !root.dot: Image {
-        width: 100%;
-        height: 100%;
-        source: root.sign == Sign.translating ? @image-url("../icons/translating.svg")
-            : root.sign == Sign.waiting ? @image-url("../icons/waiting.svg")
-            : @image-url("../icons/no-app.svg");
-        colorize: Tones.color(root.tone);
-    }
-    if root.sign != Sign.trouble: Rectangle {
-        accessible-role: image;
-        accessible-label: root.text;
-        Tooltip { text: @markdown("\{root.text}"); }
-    }
-}
-
 /// A failure in plain words, with what the engine said below.
 export component Failure inherits VerticalLayout {
     in property <string> text;
@@ -85,36 +60,6 @@ export component Failure inherits VerticalLayout {
     if root.detail != "": Muted {
         text: root.detail;
         font-size: 11px;
-    }
-}
-
-export component Banner inherits Rectangle {
-    in property <string> title;
-    in property <string> detail;
-    in property <string> action;
-    in property <bool> can-hide;
-    callback act();
-    callback hide();
-    background: Tones.color(Tone.bad).with-alpha(0.12);
-    border-radius: 8px;
-    accessible-role: groupbox;
-    accessible-label: root.title;
-    HorizontalLayout {
-        padding: 10px;
-        spacing: 8px;
-        VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 1;
-            Failure { text: root.title; detail: root.detail; }
-        }
-        if root.action != "": VerticalLayout {
-            alignment: center;
-            Button { text: root.action; clicked => { root.act(); } }
-        }
-        if root.can-hide: VerticalLayout {
-            alignment: center;
-            Button { text: T.t("hide"); clicked => { root.hide(); } }
-        }
     }
 }
 
@@ -205,22 +150,6 @@ export component Field inherits Line {
     }
 }
 
-export component Toggle inherits HorizontalLayout {
-    in property <string> label;
-    in property <bool> checked;
-    callback toggled(on: bool);
-    alignment: start;
-    toggle := Switch {
-        accessible-label: root.label;
-        toggled => {
-            root.toggled(self.checked);
-            self.checked = root.checked;
-        }
-    }
-    init => { toggle.checked = root.checked; }
-    changed checked => { toggle.checked = root.checked; }
-}
-
 /// A check box whose text may take several lines.
 export component Check inherits HorizontalLayout {
     in property <string> text;
@@ -249,40 +178,6 @@ export component Check inherits HorizontalLayout {
     }
     init => { box.checked = root.checked; }
     changed checked => { box.checked = root.checked; }
-}
-
-/// Reports a value when the user lets go of the slider, and shows the saved one again once
-/// that is `saving` no more.
-export component Volume inherits HorizontalLayout {
-    in property <string> label;
-    in property <float> value;
-    in property <bool> saving;
-    property <bool> moving;
-    callback released(value: float);
-    spacing: 8px;
-    slider := Slider {
-        accessible-label: root.label;
-        minimum: 0;
-        maximum: 100;
-        step: 5;
-        changed(v) => { root.moving = true; }
-        released(v) => {
-            root.moving = false;
-            root.released(v);
-        }
-    }
-    Text {
-        text: round(slider.value) + "%";
-        vertical-alignment: center;
-        horizontal-alignment: right;
-        width: 40px;
-    }
-    function follow() {
-        if !root.moving && !root.saving { slider.value = root.value; }
-    }
-    init => { root.follow(); }
-    changed value => { root.follow(); }
-    changed saving => { root.follow(); }
 }
 
 /// A hidden field for a key, emptied once the key is sent.

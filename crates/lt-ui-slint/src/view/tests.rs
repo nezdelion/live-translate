@@ -178,7 +178,7 @@ fn a_row_is_changed_in_place() {
     ui.click("Microphone");
     ui.press(Key::DownArrow);
     ui.press(Key::Return);
-    ui.click("Key");
+    ui.click("API key");
     ui.press(Key::UpArrow);
     ui.press(Key::Return);
     assert_eq!(
@@ -186,7 +186,7 @@ fn a_row_is_changed_in_place() {
         [
             edit("listen_2", "Enabled(false)"),
             edit("listen_2", "Language(\"de\")"),
-            edit("speak", "TurnOriginalOn"),
+            edit("speak", "PlayOriginal(true)"),
             edit("speak", "Microphone(\"headset\")"),
             edit("speak", "Key(\"paid\")"),
         ]
@@ -201,7 +201,7 @@ fn a_row_is_changed_in_place() {
 fn a_row_in_trouble_offers_what_helps() {
     let ui = Ui::new(samples::failed());
     ui.click("Choose a device");
-    assert!(ui.find("Play translation into").is_some());
+    assert!(ui.find("Output device").is_some());
     ui.click("Open keys");
     assert!(ui.find("Add key").is_some());
 
@@ -485,11 +485,12 @@ fn later() -> View {
 fn a_new_view_keeps_an_open_list_and_open_options() {
     let ui = Ui::new(samples::running());
     ui.click("They hear me: options");
-    ui.click("Key");
+    ui.click("API key");
     ui.refresh(later());
     assert!(ui.find("About $0.50 for this run (estimate)").is_some());
-    assert_eq!(ui.get("Key").accessible_expanded(), Some(true));
+    assert_eq!(ui.get("API key").accessible_expanded(), Some(true));
     ui.press(Key::UpArrow);
+    ui.press(Key::Return);
     assert_eq!(ui.sent(), [edit("speak", "Key(\"paid\")")]);
 }
 
@@ -756,9 +757,9 @@ fn a_row_offers_no_device_until_the_devices_are_known() {
     view.rows[1].original = Original::Unavailable;
     let ui = Ui::new(view);
     ui.click("They hear me: options");
-    assert!(ui.find("Key").is_some());
+    assert!(ui.find("API key").is_some());
     for absent in [
-        ui.t.play_into,
+        ui.t.output_device,
         ui.t.microphone,
         ui.t.original_on,
         ui.t.voice_on,
@@ -785,10 +786,34 @@ fn the_same_key_is_not_added_twice_at_once() {
 }
 
 #[test]
-fn rows_end_where_the_top_of_the_window_does() {
+fn the_original_is_switched_on_and_off() {
     let ui = Ui::new(samples::running());
-    let right = |e: ElementHandle| e.absolute_position().x + e.size().width;
-    let card = ElementQuery::from_root(&ui.w).match_inherits("Card");
-    let card = right(card.find_first().unwrap());
-    assert!((card - right(ui.get("Settings"))).abs() < 0.5, "{card}");
+    ui.click("I hear: options");
+    assert!(ui.find(ui.t.original_volume).is_some());
+    ui.click(ui.t.original_on);
+    assert_eq!(ui.sent(), [edit("listen", "PlayOriginal(false)")]);
+    let switch = ui.get(ui.t.original_on);
+    assert_eq!(switch.accessible_checked(), Some(true), "not done yet");
+    let mut view = samples::running();
+    view.rows[0].original = Original::Off;
+    ui.refresh(view);
+    assert!(ui.find(ui.t.original_volume).is_none());
+    ui.click(ui.t.original_on);
+    assert_eq!(ui.sent(), [edit("listen", "PlayOriginal(true)")]);
+}
+
+#[test]
+fn the_main_page_works_with_the_keyboard_alone() {
+    let ui = Ui::new(samples::stopped());
+    let mut seen = Vec::new();
+    // The button, the profile, the settings, then the first row.
+    for key in [" ", "", "", "\n", "", " "] {
+        ui.press(Key::Tab);
+        if !key.is_empty() {
+            ui.press(key);
+        }
+        seen.extend(ui.sent());
+    }
+    assert_eq!(seen, ["Start".to_owned(), edit("listen", "Enabled(false)")]);
+    assert!(ui.find("API key").is_some(), "the options are open");
 }

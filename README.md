@@ -32,11 +32,12 @@ The last step tells what to choose in your player or messenger: `LT · App sound
 speaker and, for your own speech, `LT · Translated mic` as the microphone. Then press
 **Start translation**.
 
-The main window has a row for every translation: what is translated, where it plays and
-whether it works. **Options** of a row has its device, key and the volume of the original.
-**Add translation** adds another app, for example a TV, without stopping a call. **How to
-connect apps** repeats what to choose where. **Settings** has keys, profiles (sets of
-translations) and what happens at login.
+The main window has a row for every translation: what is translated and where it plays; the
+color of its icon says whether it works. Press the name of a row for its device, key and the
+original sound under the translation. **Add translation** adds another app, for example a TV,
+without stopping a call. **How to connect apps** repeats what to choose where. The button at
+the top right opens the settings: keys, profiles (sets of translations) and what happens at
+login.
 
 Closing the window leaves the app and a running translation in the tray; quit from the menu of
 the icon. On a desktop without a tray, such as GNOME without an extension for it, closing the

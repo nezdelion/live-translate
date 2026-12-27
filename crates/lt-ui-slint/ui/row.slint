@@ -1,158 +1,253 @@
-import { Button } from "std-widgets.slint";
-import { LanguageChoice } from "language.slint";
-import { MainState, RowView, Sign, T } from "model.slint";
-import { Card, Failure, Field, Heading, Line, Muted, StateSign, Toggle, Tones, Volume } from "widgets.slint";
+import { Pick } from "lists.slint";
+import { Icon, Level, Link, Look, Press, RowSwitch, Words } from "look.slint";
+import { MainState, RowView, Source, T } from "model.slint";
 
-export component RowCard inherits Card {
+/// A label and what it names, in columns that are the same in every line.
+component Option inherits HorizontalLayout {
+    in property <string> label;
+    spacing: 8px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+    Text {
+        min-width: 0px;
+        preferred-width: 0px;
+        horizontal-stretch: 98;
+        text: root.label;
+        color: Look.text;
+        font-size: 14px;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+    @children
+}
+
+component OptionPick inherits Pick {
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: 180;
+    list-width: 280px;
+    text-start: 9px;
+    background: Look.input;
+    border-width: 1px;
+    border-color: Look.input-line;
+}
+
+export component RowCard inherits Rectangle {
     in property <RowView> view;
+    in property <bool> first;
+    property <bool> pointed: title.has-hover || path.has-hover;
+    background: root.view.expanded ? Look.row-open : root.pointed ? Look.row-hover : transparent;
+
+    function toggle() { MainState.expand(root.view.id); }
 
     VerticalLayout {
-        padding: 10px;
-        padding-top: 6px;
-        padding-bottom: 6px;
-        spacing: 6px;
+        if !root.first: Rectangle { height: 1px; background: Look.line; }
 
         HorizontalLayout {
-            spacing: 8px;
-            StateSign {
-                sign: root.view.sign;
-                tone: root.view.tone;
-                text: root.view.state;
-                cross-axis-self-alignment: center;
-            }
-            Heading {
-                // The same in every row, so what follows is a column.
-                width: 120px;
-                text: root.view.caption;
-                vertical-alignment: center;
-                wrap: no-wrap;
-                overflow: elide;
-            }
-            Muted {
-                // Takes only what the rest leaves, so it is the first to be cut.
-                preferred-width: 0px;
+            padding-top: 5px;
+            padding-left: 10px;
+            padding-right: 10px;
+            title := Press {
+                label: root.view.more-label;
                 horizontal-stretch: 1;
-                text: root.view.saving ? T.t("saving") : root.view.phrase != "" ? root.view.phrase : root.view.route;
-                font-italic: !root.view.saving && root.view.phrase != "";
-                vertical-alignment: center;
-                wrap: no-wrap;
-                overflow: elide;
+                min-height: max(32px, content.preferred-height);
+                accessible-expandable: true;
+                accessible-expanded: root.view.expanded;
+                clicked => { root.toggle(); }
+                content := HorizontalLayout {
+                    spacing: 6px;
+                    Icon {
+                        width: 18px;
+                        height: 18px;
+                        cross-axis-self-alignment: center;
+                        source: root.view.expanded ? @image-url("../icons/open.svg") : @image-url("../icons/closed.svg");
+                        colorize: root.view.expanded || title.has-hover ? Look.accent : Look.dim;
+                    }
+                    Icon {
+                        cross-axis-self-alignment: center;
+                        source: root.view.saving ? @image-url("../icons/saving.svg")
+                            : root.view.source == Source.microphone ? @image-url("../icons/microphone.svg")
+                            : root.view.source == Source.headphones ? @image-url("../icons/headphones.svg")
+                            : @image-url("../icons/app.svg");
+                        colorize: root.view.enabled ? Look.source(root.view.tone) : Look.source-off;
+                        // In trouble the words are on the row.
+                        if !root.view.trouble: Rectangle {
+                            property <string> state: root.view.saving ? T.t("saving") : root.view.state;
+                            accessible-role: image;
+                            accessible-label: self.state;
+                            Tooltip { text: @markdown("\{state}"); }
+                        }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.view.caption;
+                        color: root.pointed ? Look.accent : root.view.enabled ? Look.text : Look.source-off;
+                        font-size: 15px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
             }
-            LanguageChoice {
-                width: 100px;
+            Rectangle { width: 5px; }
+            Pick {
+                height: 30px;
+                // Short codes leave the room to the caption.
+                min-width: 66px;
+                max-width: 103px;
+                horizontal-stretch: 0;
+                cross-axis-self-alignment: center;
+                searchable: true;
+                arrow-end: 10px;
                 short: root.view.language-code;
                 label: root.view.language-label;
                 options: root.view.language;
+                ink: Look.language-text;
+                arrow: Look.accent;
+                background: self.has-hover ? Look.language-hover : root.view.expanded ? Look.input : Look.language;
                 picked(i) => { MainState.pick-language(root.view.id, i); }
             }
-            Button {
-                icon: root.view.expanded ? @image-url("../icons/chevron-up.svg") : @image-url("../icons/chevron-down.svg");
-                icon-size: 16px;
-                colorize-icon: true;
-                accessible-label: root.view.more-label;
-                accessible-expandable: true;
-                accessible-expanded: root.view.expanded;
-                clicked => { MainState.expand(root.view.id); }
-            }
-            Toggle {
+            Rectangle { width: 9px; }
+            RowSwitch {
+                cross-axis-self-alignment: center;
                 label: root.view.switch-label;
                 checked: root.view.enabled;
                 toggled(on) => { MainState.switch-row(root.view.id, on); }
             }
         }
 
-        if root.view.sign == Sign.trouble || root.view.hint != "" || root.view.action != "" || root.view.problem != "" || root.view.detail != "": HorizontalLayout {
-            // Under the caption.
-            padding-left: 26px;
-            spacing: 8px;
+        path := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.toggle(); }
             VerticalLayout {
-                alignment: center;
-                horizontal-stretch: 1;
-                spacing: 2px;
-                if root.view.sign == Sign.trouble || root.view.hint != "": HorizontalLayout {
-                    spacing: 8px;
-                    if root.view.sign == Sign.trouble: Text {
-                        text: root.view.state;
-                        color: Tones.color(root.view.tone);
-                        font-weight: 600;
-                    }
-                    Text {
-                        horizontal-stretch: 1;
-                        text: root.view.hint;
-                        wrap: word-wrap;
-                    }
-                }
-                if root.view.problem != "" || root.view.detail != "": Failure {
-                    text: root.view.problem;
-                    detail: root.view.detail;
+                padding-left: 60px;
+                padding-right: 10px;
+                padding-top: 1px;
+                padding-bottom: 7px;
+                Words {
+                    text: root.view.route;
+                    accessible-label: T.t("route") + ": " + self.text;
+                    color: path.has-hover ? Look.accent : Look.dim;
                 }
             }
-            if root.view.action != "": VerticalLayout {
-                alignment: center;
-                Button {
-                    text: root.view.action;
+        }
+
+        if root.view.trouble || root.view.hint != "" || root.view.action != "" || root.view.problem != "" || root.view.detail != "": VerticalLayout {
+            padding-left: 60px;
+            padding-right: 16px;
+            padding-bottom: 8px;
+            spacing: 2px;
+            if root.view.trouble: Words {
+                text: root.view.state;
+                color: Look.words(root.view.tone);
+                font-weight: 500;
+            }
+            if root.view.hint != "": Words { text: root.view.hint; }
+            if root.view.problem != "": Words {
+                text: root.view.problem;
+                color: Look.danger;
+            }
+            if root.view.detail != "": Words {
+                text: root.view.detail;
+                color: Look.dim;
+                font-size: 12px;
+            }
+            if root.view.action != "": HorizontalLayout {
+                alignment: start;
+                // The words start where the ones above do.
+                padding-left: -10px;
+                Link {
+                    least-height: 30px;
+                    font-size: 13px;
+                    label: root.view.action;
                     clicked => { MainState.row-action(root.view.id); }
                 }
             }
         }
 
         if root.view.expanded: VerticalLayout {
-            padding-left: 26px;
-            spacing: 6px;
-            Rectangle { height: 1px; background: root.border-color; }
-            if root.view.route != "": Line {
-                label: T.t("route");
-                Text {
-                    text: root.view.route;
-                    accessible-label: T.t("route") + ": " + self.text;
-                    wrap: word-wrap;
+            padding-top: 4px;
+            padding-left: 34px;
+            padding-right: 16px;
+            padding-bottom: 10px;
+            if root.view.phrase != "": VerticalLayout {
+                padding-bottom: 6px;
+                spacing: 2px;
+                Words {
+                    text: T.t("last_phrase");
+                    color: Look.dim;
+                    font-size: 12px;
+                    accessible-role: none;
+                }
+                // Of one height, so that new phrases do not move what is below.
+                Flickable {
+                    height: 34px;
+                    content-height: max(self.height, phrase.preferred-height);
+                    phrase := Words {
+                        width: 100%;
+                        text: root.view.phrase;
+                        accessible-label: T.t("last_phrase") + ": " + self.text;
+                        font-italic: true;
+                    }
                 }
             }
-            if root.view.phrase != "": Line {
-                label: T.t("last_phrase");
-                Text {
-                    text: root.view.phrase;
-                    accessible-label: T.t("last_phrase") + ": " + self.text;
-                    font-italic: true;
-                    wrap: word-wrap;
-                }
-            }
-            if root.view.has-device: Field {
+            if root.view.has-device: Option {
                 label: root.view.device-label;
-                options: root.view.device;
-                picked(i) => { MainState.pick-device(root.view.id, i); }
+                OptionPick {
+                    label: root.view.device-label;
+                    options: root.view.device;
+                    picked(i) => { MainState.pick-device(root.view.id, i); }
+                }
             }
-            Field {
+            Option {
                 label: T.t("key");
-                options: root.view.key;
-                picked(i) => { MainState.pick-key(root.view.id, i); }
+                OptionPick {
+                    label: T.t("key");
+                    options: root.view.key;
+                    picked(i) => { MainState.pick-key(root.view.id, i); }
+                }
             }
-            if root.view.has-original: Line {
-                label: root.view.original-label;
-                Volume {
-                    label: root.view.original-label;
+            if root.view.has-original: HorizontalLayout {
+                height: 42px;
+                spacing: 7px;
+                // The switch is wider than what is seen of it.
+                padding-right: -6px;
+                Text {
+                    text: root.view.original-label;
+                    color: Look.text;
+                    font-size: 14px;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+                if root.view.original-on: Level {
+                    label: root.view.volume-label;
                     value: root.view.original-volume;
                     saving: root.view.saving;
                     released(v) => { MainState.set-original(root.view.id, v); }
                 }
-            }
-            if root.view.original-action != "": Line {
-                label: root.view.original-label;
-                HorizontalLayout {
-                    alignment: start;
-                    Button {
-                        text: root.view.original-action;
-                        clicked => { MainState.original-on(root.view.id); }
-                    }
+                if !root.view.original-on: Rectangle { }
+                RowSwitch {
+                    cross-axis-self-alignment: center;
+                    label: root.view.original-switch;
+                    checked: root.view.original-on;
+                    toggled(on) => { MainState.play-original(root.view.id, on); }
                 }
             }
-            Line {
-                HorizontalLayout {
-                    alignment: start;
-                    Button {
-                        text: T.t("remove_row");
-                        clicked => { MainState.remove(root.view.id); }
-                    }
+            Rectangle { height: 6px; }
+            Rectangle { height: 1px; background: Look.row-line; }
+            Rectangle { height: 6px; }
+            HorizontalLayout {
+                alignment: space-between;
+                Link {
+                    label: T.t("remove_row");
+                    ink: Look.danger;
+                    font-size: 13px;
+                    clicked => { MainState.remove(root.view.id); }
+                }
+                Link {
+                    label: T.t("done");
+                    clicked => { root.toggle(); }
                 }
             }
         }

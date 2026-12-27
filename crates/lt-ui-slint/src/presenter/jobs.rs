@@ -23,7 +23,7 @@ pub enum Edit {
     Output(Option<String>),
     Microphone(String),
     OriginalVolume(f64),
-    TurnOriginalOn,
+    PlayOriginal(bool),
 }
 
 /// The parts of the config the window shows.
@@ -353,9 +353,13 @@ async fn apply(
         Edit::Key(key) => d.key = key,
         Edit::Output(output) => d.output = output,
         Edit::Microphone(microphone) => d.input = microphone,
-        Edit::OriginalVolume(_) | Edit::TurnOriginalOn => {
+        Edit::OriginalVolume(_) | Edit::PlayOriginal(_) => {
             let list = engine.devices().await?;
             let lt = lt_device(&list, d).ok_or_else(missing)?;
+            if edit == Edit::PlayOriginal(false) {
+                engine.remove_passthrough(&lt.device.id).await?;
+                return Ok(Some(Ok(())));
+            }
             let (target, volume) = match edit {
                 Edit::OriginalVolume(volume) => (None, Some(volume)),
                 _ => match real_device(&list, lt, d) {

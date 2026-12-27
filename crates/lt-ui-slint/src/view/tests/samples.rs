@@ -187,6 +187,39 @@ pub fn voice() -> View {
     }
 }
 
+/// What the drawing of the main window shows.
+pub fn mockup(on: bool) -> View {
+    let mut view = if on { running() } else { stopped() };
+    for row in &mut view.rows {
+        row.enabled = true;
+        row.key = "free".into();
+        row.state = if on {
+            RowState::Translating { phrase: None }
+        } else {
+            RowState::Stopped
+        };
+        if matches!(row.device, RowDevice::Output(_)) {
+            row.device = RowDevice::Output(None);
+        }
+    }
+    view.rows[1].from = Some("Speedio Analog Stereo".into());
+    view.rows[2].caption = Caption::Named("video-in".into());
+    view.rows[2].from = Some("video-in".into());
+    view.rows.rotate_right(1);
+    view.cost_usd = None;
+    view
+}
+
+/// Names that do not fit in a line.
+pub fn long_names() -> View {
+    let mut view = running();
+    view.rows[0].to = Some("Built-in Audio Digital Stereo (HDMI 2) of the monitor".into());
+    view.rows[1].from = Some("Logitech_BRIO_Ultra_HD_Webcam_With_A_Very_Long_Name".into());
+    view.rows[2].caption = Caption::Named("The television in the living room".into());
+    view.rows[2].language = "zh-Hant".into();
+    view
+}
+
 /// Without "They hear me", so that it can be added.
 pub fn without_voice() -> View {
     let mut view = stopped();

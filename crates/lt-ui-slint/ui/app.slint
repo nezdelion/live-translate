@@ -2,8 +2,9 @@ import { Button, Palette } from "std-widgets.slint";
 import {
     AddState, AppState, ConnectState, MainState, Page, SettingsState, T, WizardState,
 } from "model.slint";
-import { Banner, Muted, Title } from "widgets.slint";
-import { MainPage } from "main.slint";
+import { Look } from "look.slint";
+import { Muted, Title } from "widgets.slint";
+import { MainPage, MicrophoneNote, Strip } from "main.slint";
 import { AddPage, ConnectPage } from "add.slint";
 import { WizardPage } from "wizard.slint";
 import { SettingsPage } from "settings.slint";
@@ -43,21 +44,40 @@ component QuestionPage inherits VerticalLayout {
 
 export component AppWindow inherits Window {
     in property <string> notice;
+    /// The least size of the open page.
+    in property <length> least-width: 336px;
+    in property <length> least-height: 240px;
+    /// The main page is as small as its rows; the others are forms.
+    out property <bool> compact: AppState.page == Page.main;
+    /// Of the window with the whole main page in sight.
+    out property <length> whole-height: top.preferred-height + MainState.whole-height;
+    /// The page or its height is another one.
+    callback content-changed();
+    changed compact => { root.content-changed(); }
+    changed whole-height => { root.content-changed(); }
+
     title: "Live Translate";
     icon: @image-url("../icons/live-translate.svg");
-    min-width: 640px;
-    min-height: 480px;
-    preferred-width: 900px;
-    preferred-height: 640px;
+    default-font-family: "Roboto";
+    background: root.compact ? Look.background : Palette.background;
+    min-width: root.least-width;
+    min-height: root.least-height;
+    preferred-width: 336px;
+    preferred-height: 330px;
+    changed height => { AppState.window-height = root.height; }
+    init => { AppState.window-height = root.height; }
 
     VerticalLayout {
-        if root.notice != "" || AppState.voice-warning != "" || AppState.microphone-on: VerticalLayout {
-            padding: 16px;
-            padding-bottom: 0px;
-            spacing: 8px;
-            if root.notice != "": Muted { text: root.notice; }
-            if AppState.voice-warning != "": Banner { title: AppState.voice-warning; }
-            if AppState.microphone-on: Muted { text: T.t("microphone_on"); }
+        top := VerticalLayout {
+            vertical-stretch: 0;
+            if root.notice != "": Strip {
+                text: root.notice;
+                background: Look.field;
+                ink: Look.dim;
+            }
+            if AppState.voice-warning != "": Strip { text: AppState.voice-warning; }
+            // The main page has it below its rows.
+            if AppState.microphone-on && (!root.compact || AppState.question.action != ""): MicrophoneNote { }
         }
         Rectangle {
             vertical-stretch: 1;

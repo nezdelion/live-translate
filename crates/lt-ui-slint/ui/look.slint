@@ -1,0 +1,255 @@
+// The look of the main window: its colors and the controls drawn for it.
+
+import { Palette, Slider } from "std-widgets.slint";
+import { Tone } from "model.slint";
+
+export global Look {
+    property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> background: dark ? #1a212b : #ffffff;
+    out property <color> text: dark ? #e6ebf2 : #192739;
+    out property <color> dim: dark ? #a3b1c2 : #536479;
+    out property <color> line: dark ? #2d3846 : #e3e8ef;
+    /// Of what is under the pointer.
+    out property <color> hover: dark ? #263243 : #eaf1fb;
+    /// Of what can be pressed: words and icons, then a filled button.
+    out property <color> accent: dark ? #86b8ff : #1762ce;
+    out property <color> fill: dark ? #2a70d8 : #1762ce;
+    out property <color> fill-hover: dark ? #3b7fe4 : #104faa;
+    out property <color> fill-off: dark ? #435061 : #adb8c6;
+    out property <color> focus: #3188ec;
+    out property <color> danger: dark ? #ff9d94 : #aa3131;
+
+    out property <color> stop: dark ? #4b2529 : #fce6e6;
+    out property <color> stop-hover: dark ? #5a2c31 : #f8d8d8;
+    out property <color> stop-text: dark ? #ffa8a0 : #ad2929;
+
+    out property <color> field: dark ? #263140 : #f0f3f8;
+    out property <color> language: dark ? #22344f : #ebf2fd;
+    out property <color> language-hover: dark ? #2a4060 : #e2edfc;
+    out property <color> language-text: dark ? #a5caff : #1357b2;
+
+    out property <color> row-hover: dark ? #1f2834 : #f4f8fd;
+    out property <color> row-open: dark ? #1f2a3a : #f2f7fe;
+    out property <color> row-line: dark ? #33445a : #dce7f6;
+    out property <color> input: dark ? #17202b : #ffffff;
+    out property <color> input-line: dark ? #3a4757 : #dde5ee;
+
+    out property <color> note: dark ? #3a2e17 : #fff6e5;
+    out property <color> note-text: dark ? #f1c98a : #82480d;
+    out property <color> warning: dark ? #44262a : #fdecec;
+    out property <color> warning-text: dark ? #ffa8a0 : #98262b;
+
+    out property <color> switch-off: dark ? #566477 : #9ba8b7;
+    out property <color> track: dark ? #333f4f : #e9e9ed;
+    out property <color> track-line: dark ? #6b7a8d : #8f8f9d;
+    out property <color> thumb: dark ? #b9c4d2 : #676774;
+    out property <color> thumb-line: dark ? #1a212b : #ffffff;
+
+    public pure function dot(tone: Tone) -> color {
+        if tone == Tone.good { return dark ? #35c896 : #0c9769; }
+        if tone == Tone.busy { return dark ? #e8b04c : #c27a10; }
+        if tone == Tone.bad { return dark ? #ff8379 : #c93636; }
+        return dark ? #8494a8 : #8895a7;
+    }
+    public pure function words(tone: Tone) -> color {
+        if tone == Tone.good { return dark ? #55d3a7 : #046f56; }
+        if tone == Tone.busy { return dark ? #f0c060 : #82480d; }
+        if tone == Tone.bad { return dark ? #ff9d94 : #aa3131; }
+        return dim;
+    }
+    /// The icon of a row that is on.
+    public pure function source(tone: Tone) -> color {
+        if tone == Tone.good { return dark ? #3fce9e : #008364; }
+        if tone == Tone.quiet { return dark ? #86b8ff : #3165a7; }
+        return dot(tone);
+    }
+    out property <color> source-off: dark ? #6b7a8d : #728298;
+}
+
+/// Text of the main window, in lines of the same height.
+export component Words inherits Text {
+    color: Look.text;
+    font-size: 13px;
+    // 16px in Roboto.
+    line-height-factor: 1.05;
+    wrap: word-wrap;
+    // A long word is broken and does not widen the window.
+    min-width: 0px;
+}
+
+export component Icon inherits Image {
+    accessible-role: none;
+    width: 20px;
+    height: 20px;
+}
+
+/// What can be pressed with the mouse and the keyboard, as big as what is in it.
+export component Press inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    out property <bool> has-hover: touch.has-hover && root.enabled;
+    out property <bool> has-focus: focus.has-focus;
+    callback clicked();
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    forward-focus: focus;
+    border-radius: 8px;
+
+    focus := FocusScope {
+        // Not focused by a click.
+        x: 0;
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    @children
+    if focus.has-focus: Rectangle {
+        border-radius: root.border-radius;
+        border-width: 2px;
+        border-color: Look.focus;
+    }
+}
+
+/// A button that is only words, with an icon before them if there is one.
+export component Link inherits Press {
+    in property <image> icon;
+    in property <bool> has-icon;
+    in property <color> ink: Look.accent;
+    in property <length> font-size: 14px;
+    in property <length> least-height: 38px;
+    min-height: max(root.least-height, content.preferred-height);
+    vertical-stretch: 0;
+    background: root.has-hover ? Look.hover : transparent;
+    content := HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        if root.has-icon: Icon {
+            source: root.icon;
+            colorize: root.ink;
+            cross-axis-self-alignment: center;
+        }
+        Text {
+            text: root.label;
+            color: root.ink;
+            font-size: root.font-size;
+            font-weight: 500;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+    }
+}
+
+/// Shows what the app says: a change is reported and shown once the app has taken it.
+export component RowSwitch inherits Press {
+    in property <bool> checked;
+    callback toggled(on: bool);
+    // Easier to hit than what is seen.
+    width: 48px;
+    height: 32px;
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    clicked => { root.toggled(!root.checked); }
+    Rectangle {
+        width: 36px;
+        height: 20px;
+        border-radius: 10px;
+        background: !root.checked ? Look.switch-off : root.has-hover ? Look.fill-hover : Look.fill;
+        Rectangle {
+            x: root.checked ? parent.width - self.width - 3px : 3px;
+            width: 14px;
+            height: 14px;
+            border-radius: 7px;
+            background: white;
+            animate x { duration: 150ms; }
+        }
+    }
+}
+
+/// The slider of the original with its value in percent. Reports a value when the user lets go
+/// of it, and shows the saved one again once that is `saving` no more.
+export component Level inherits HorizontalLayout {
+    in property <string> label;
+    in property <float> value;
+    in property <bool> saving;
+    property <bool> moving;
+    callback released(value: float);
+    spacing: 7px;
+    Rectangle {
+        min-width: 60px;
+        horizontal-stretch: 1;
+        property <length> thumb: 20px;
+        property <length> at: (self.width - self.thumb) * slider.value / 100;
+        Rectangle {
+            height: 6px;
+            border-radius: 3px;
+            background: Look.track;
+            border-width: 1px;
+            border-color: Look.track-line;
+        }
+        Rectangle {
+            x: 0;
+            width: parent.at + parent.thumb / 2;
+            height: 6px;
+            border-radius: 3px;
+            background: Look.fill;
+        }
+        Rectangle {
+            x: parent.at;
+            width: parent.thumb;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: Look.thumb;
+            border-width: 2px;
+            border-color: slider.has-focus ? Look.focus : Look.thumb-line;
+            drop-shadow-blur: 3px;
+            drop-shadow-offset-y: 1px;
+            drop-shadow-color: #00000050;
+        }
+        // Takes the mouse, the keys and the screen reader.
+        slider := Slider {
+            width: 100%;
+            height: 100%;
+            opacity: 0;
+            accessible-label: root.label;
+            minimum: 0;
+            maximum: 100;
+            step: 5;
+            changed(v) => { root.moving = true; }
+            released(v) => {
+                root.moving = false;
+                root.released(v);
+            }
+        }
+    }
+    Text {
+        text: round(slider.value) + "%";
+        color: Look.text;
+        font-size: 14px;
+        vertical-alignment: center;
+        horizontal-alignment: right;
+        width: 36px;
+    }
+    function follow() {
+        if !root.moving && !root.saving { slider.value = root.value; }
+    }
+    init => { root.follow(); }
+    changed value => { root.follow(); }
+    changed saving => { root.follow(); }
+}

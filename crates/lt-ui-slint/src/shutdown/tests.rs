@@ -127,6 +127,7 @@ fn quit_with_every_worker_blocked_exits_in_time() {
 #[test]
 fn quit_with_the_window_hidden_keeps_the_stored_size() {
     let stored = UiState {
+        main_width: 400,
         width: 1000,
         height: 700,
     };

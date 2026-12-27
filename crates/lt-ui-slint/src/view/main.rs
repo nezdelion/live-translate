@@ -4,12 +4,12 @@ use lt_engine::api::ApiError;
 use slint::{ComponentHandle, Model};
 
 use super::choices::{self, Choice};
-use super::ui::{AppWindow, MainState, Message, RowView, Sign, Tone};
+use super::ui::{AppWindow, MainState, Message, RowView, Source, Tone};
 use super::words::{caption, cause, details, pick};
 use super::{Local, Page, Screen};
 use crate::presenter::{
-    Cause, Command, Control, Edit, Original, OriginalProblem, Problem, Row, RowDevice, RowState,
-    View,
+    Caption, Cause, Command, Control, Edit, Original, OriginalProblem, Problem, Row, RowDevice,
+    RowState, View,
 };
 use crate::texts::{Texts, fill};
 use crate::tray::Icon;
@@ -120,19 +120,27 @@ fn state(t: &Texts, row: &Row) -> State {
 }
 
 /// Only trouble needs words on the row; the rest has them in a tooltip.
-fn sign(row: &Row) -> Sign {
+fn trouble(row: &Row) -> bool {
     match &row.state {
-        RowState::Translating { .. } => Sign::Translating,
-        RowState::WaitingForSpeech => Sign::Waiting,
-        RowState::NothingConnected => Sign::NoApp,
-        RowState::Off | RowState::Starting => Sign::Dot,
-        RowState::Stopped if !row.key_empty => Sign::Dot,
-        RowState::Stopped
-        | RowState::Failed(_)
+        RowState::Translating { .. }
+        | RowState::WaitingForSpeech
+        | RowState::NothingConnected
+        | RowState::Off
+        | RowState::Starting => false,
+        RowState::Stopped => row.key_empty,
+        RowState::Failed(_)
         | RowState::NoSource(_)
         | RowState::NoOutput(_)
         | RowState::NoAnswer { .. }
-        | RowState::Reconnecting => Sign::Trouble,
+        | RowState::Reconnecting => true,
+    }
+}
+
+fn source(row: &Row) -> Source {
+    match (&row.caption, &row.device) {
+        (Caption::TheyHearMe, _) | (_, RowDevice::Microphone(_)) => Source::Microphone,
+        (Caption::Named(_), _) => Source::App,
+        (Caption::IHear | Caption::Translation, _) => Source::Headphones,
     }
 }
 
@@ -202,19 +210,25 @@ fn row_view(t: &Texts, local: &Local, row: &Row, old: Option<&RowView>) -> RowVi
         Original::On { volume } => Some(volume),
         Original::Off | Original::Unavailable => None,
     };
+    let (original, original_switch, volume_label) = if microphone {
+        (t.voice, t.voice_on, t.voice_volume)
+    } else {
+        (t.original, t.original_on, t.original_volume)
+    };
     RowView {
         id: row.id.as_str().into(),
         switch_label: label(t.switch_row),
         language_label: label(t.row_language),
         more_label: label(t.row_more),
         caption: name.as_str().into(),
+        source: source(row),
         route: route(t, row).into(),
         language: languages(t, row).options(old.map(|o| &o.language)),
         language_code: row.language.to_uppercase().into(),
         enabled: row.enabled,
         saving: row.saving,
         tone: state.tone,
-        sign: sign(row),
+        trouble: trouble(row),
         state: state.text.into(),
         hint: state.hint.into(),
         action: state.help.map_or("", |help| help.label(t)).into(),
@@ -228,30 +242,22 @@ fn row_view(t: &Texts, local: &Local, row: &Row, old: Option<&RowView>) -> RowVi
         device_label: if microphone {
             t.microphone
         } else {
-            t.play_into
+            t.output_device
         }
         .into(),
         has_device: devices.is_some(),
         device: devices.map_or_default(|devices| devices.options(old.map(|o| &o.device))),
         key: choices::keys(t, &view.keys, Some(&row.key)).options(old.map(|o| &o.key)),
-        has_original: volume.is_some(),
-        original_label: if microphone {
-            t.voice_volume
-        } else {
-            t.original_volume
-        }
-        .into(),
+        has_original: row.original != Original::Unavailable,
+        original_on: volume.is_some(),
         original_volume: volume.map_or(0.0, |volume| (volume * 100.0).round() as f32),
-        original_action: match row.original {
-            Original::Off if microphone => t.voice_on,
-            Original::Off => t.original_on,
-            Original::On { .. } | Original::Unavailable => "",
-        }
-        .into(),
+        original_label: original.into(),
+        original_switch: original_switch.into(),
+        volume_label: volume_label.into(),
     }
 }
 
-/// The big words at the top: how it goes, what to do, and the label of the button.
+/// The words at the top: how it goes, what to do, and the label of the button.
 fn status(t: &Texts, view: &View) -> (Tone, &'static str, &'static str, &'static str) {
     let starting = || {
         let mut enabled = view.rows.iter().filter(|row| row.enabled).peekable();
@@ -266,9 +272,9 @@ fn status(t: &Texts, view: &View) -> (Tone, &'static str, &'static str, &'static
             t.nothing_set_up_hint,
             t.set_up,
         ),
-        Control::AllRowsOff => (Tone::Quiet, t.is_off, t.all_off_hint, t.start),
+        Control::AllRowsOff => (Tone::Quiet, t.is_all_off, t.all_off_hint, t.start),
         Control::RunsElsewhere(_) => (Tone::Busy, t.is_elsewhere, t.elsewhere_hint, ""),
-        Control::Start => (Tone::Quiet, t.is_off, t.start_hint, t.start),
+        Control::Start => (Tone::Quiet, t.is_off, "", t.start),
         Control::Stop if view.icon == Icon::Attention => (Tone::Bad, t.is_attention, "", t.stop),
         Control::Stop if starting() => (Tone::Busy, t.is_starting, "", t.stop),
         Control::Stop => (Tone::Good, t.is_on, "", t.stop),
@@ -308,6 +314,15 @@ fn cost(t: &Texts, view: &View) -> String {
     }
 }
 
+/// The same in a few signs.
+fn cost_short(view: &View) -> String {
+    match view.cost_usd {
+        None => String::new(),
+        Some(usd) if usd < 0.01 => "< $0.01".into(),
+        Some(usd) => format!("≈ ${usd:.2}"),
+    }
+}
+
 pub fn show(w: &AppWindow, t: &Texts, local: &Local) {
     let state = w.global::<MainState>();
     let view = &local.view;
@@ -324,6 +339,7 @@ pub fn show(w: &AppWindow, t: &Texts, local: &Local) {
     state.set_hint(hint.into());
     state.set_button(button.into());
     state.set_button_enabled(view.control != Control::AllRowsOff);
+    state.set_stops(view.control == Control::Stop);
     state.set_problem(problem(t, view));
     let shown = state.get_rows();
     let rows = view.rows.iter().map(|row| {
@@ -333,6 +349,7 @@ pub fn show(w: &AppWindow, t: &Texts, local: &Local) {
     let rows = rows.collect();
     state.set_rows(choices::list(shown, rows));
     state.set_cost(cost(t, view).into());
+    state.set_cost_short(cost_short(view).into());
 }
 
 fn edit(row: &Row, edit: Edit) -> Command {
@@ -407,8 +424,8 @@ pub fn connect(w: &AppWindow, screen: &std::rc::Rc<Screen>) {
         s.for_row(&id, |_, row| Some(edit(row, Edit::OriginalVolume(volume))));
     });
     let s = screen.clone();
-    state.on_original_on(move |id| {
-        s.for_row(&id, |_, row| Some(edit(row, Edit::TurnOriginalOn)));
+    state.on_play_original(move |id, on| {
+        s.for_row(&id, |_, row| Some(edit(row, Edit::PlayOriginal(on))));
     });
     let s = screen.clone();
     state.on_remove(move |id| {

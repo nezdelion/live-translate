@@ -62,15 +62,15 @@ texts! {
 
     // Main window
     profile: "Profile", "Профиль";
-    connect_apps: "How to connect apps", "Как подключить программы";
-    is_on: "Translation is on", "Перевод включён";
+    connect_apps: "How to connect apps", "Как подключить";
+    is_on: "Translating", "Переводит";
     is_starting: "Starting…", "Запускается…";
-    is_attention: "Translation needs attention", "Перевод требует внимания";
-    is_off: "Translation is off", "Перевод выключен";
+    is_attention: "Problem", "Проблема";
+    is_off: "Ready", "Готов";
+    is_all_off: "None selected", "Не выбрано";
     is_elsewhere: "Translation runs in another program", "Перевод запущен в другой программе";
     elsewhere_hint: "Stop it there first, for example in the terminal.", "Сначала остановите его там, например в терминале.";
     all_off_hint: "Switch on at least one translation below.", "Включите ниже хотя бы один перевод.";
-    start_hint: "Press Start to begin.", "Нажмите «Старт», чтобы начать.";
     nothing_set_up: "Nothing is set up yet", "Пока ничего не настроено";
     nothing_set_up_hint: "A few questions, and translation is ready.", "Несколько вопросов, и перевод готов.";
     by_hand_hint: "Set up the first translation with these commands in the terminal.", "Настройте первый перевод этими командами в терминале.";
@@ -99,6 +99,8 @@ texts! {
     last_phrase: "Last phrase", "Последняя фраза";
     paid_key: "Paid key", "Платный ключ";
     free_key: "Free key", "Бесплатный ключ";
+    paid_short: "paid key", "платный";
+    free_short: "free key", "бесплатный";
     state_off: "Switched off", "Выключено";
     state_stopped: "Ready to start", "Готово к запуску";
     state_starting: "Starting…", "Запускается…";
@@ -128,7 +130,10 @@ texts! {
     not_saved: "The change was not saved.", "Изменение не сохранено.";
     original_no_device: "The original has nowhere to play. Choose a device for this translation.", "Оригинал некуда выводить. Выберите устройство для этого перевода.";
     original_failed: "The original did not move to this device.", "Оригинал не переключился на это устройство.";
-    key: "Key", "Ключ";
+    output_device: "Output device", "Вывод звука";
+    key: "API key", "API-ключ";
+    original: "Original audio", "Оригинал";
+    voice: "My own voice", "Мой голос";
     original_volume: "Original under the translation", "Оригинал под переводом";
     voice_volume: "Your own voice under the translation", "Ваш голос под переводом";
     original_on: "Play the original too", "Включить и оригинал";

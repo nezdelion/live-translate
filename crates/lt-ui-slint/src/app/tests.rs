@@ -9,7 +9,9 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
+use i_slint_backend_testing::{
+    AccessibleRole, ElementHandle, ElementQuery, TestingBackend, TestingBackendOptions,
+};
 use lt_bootstrap::Locations;
 use lt_engine::api::RunStatus;
 use lt_engine::ports::CaptureEvent;
@@ -129,6 +131,21 @@ impl Fixture {
         });
     }
 
+    /// The button with this label.
+    fn press(&self, label: &str) -> Option<ElementHandle> {
+        ElementHandle::find_by_accessible_label(&self.window, label)
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+    }
+
+    /// The button that opens the options of the first row.
+    fn options(&self) -> Option<ElementHandle> {
+        ElementQuery::from_root(&self.window)
+            .match_accessible_role(AccessibleRole::Button)
+            .find_all()
+            .into_iter()
+            .find(|e| e.accessible_expandable() == Some(true))
+    }
+
     fn visible(&self) -> bool {
         self.window.window().is_visible()
     }
@@ -229,7 +246,7 @@ fn closing_the_window_hides_it_and_translation_continues() {
 
         f.window
             .window()
-            .set_size(slint::LogicalSize::new(1000.0, 700.0));
+            .set_size(slint::LogicalSize::new(500.0, 700.0));
         f.close();
         render_pending();
         assert!(!f.visible());
@@ -237,14 +254,82 @@ fn closing_the_window_hides_it_and_translation_continues() {
         assert!(f.app.has_tray());
         assert_eq!(f.icon(), Icon::Working);
         let size = UiState {
-            width: 1000,
-            height: 700,
+            main_width: 500,
+            ..UiState::default()
         };
         f.until(|_| ui_state::load(&state_file(root)) == size);
 
         events.send(TrayEvent::Open).unwrap();
         f.until(Fixture::visible);
-        assert_eq!(super::logical_size(&f.window), size);
+        assert_eq!(super::logical_size(&f.window).0, 500);
+    });
+}
+
+/// Lets the window follow a change.
+fn settle() {
+    for _ in 0..3 {
+        render_pending();
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn the_main_page_is_as_high_as_its_rows_until_the_user_sizes_it() {
+    in_child(|root| {
+        let f = Fixture::new(root, true);
+        let events = f.begin();
+        events.send(TrayEvent::Open).unwrap();
+        f.until(Fixture::visible);
+        f.until(|f| f.options().is_some());
+        settle();
+        let whole = || f.window.get_whole_height().ceil() as u32;
+        let size = || super::logical_size(&f.window);
+        let closed = whole();
+        assert_eq!(size(), (336, closed.max(240)));
+
+        f.options().unwrap().invoke_accessible_default_action();
+        settle();
+        assert!(whole() > closed + 100);
+        assert_eq!(size(), (336, whole()));
+        f.options().unwrap().invoke_accessible_default_action();
+        settle();
+        assert_eq!(size(), (336, closed.max(240)));
+
+        let window = f.window.window();
+        window.set_size(slint::LogicalSize::new(400.0, 300.0));
+        f.options().unwrap().invoke_accessible_default_action();
+        settle();
+        assert_eq!(size(), (400, 300), "the choice of the user stays");
+    });
+}
+
+#[test]
+fn the_other_pages_have_a_size_of_their_own() {
+    in_child(|root| {
+        let f = Fixture::new(root, true);
+        let events = f.begin();
+        events.send(TrayEvent::Open).unwrap();
+        f.until(Fixture::visible);
+        f.until(|f| f.press("Add translation").is_some());
+        settle();
+        let open = |button: &str| {
+            f.press(button).unwrap().invoke_accessible_default_action();
+            settle();
+            super::logical_size(&f.window)
+        };
+        let main = super::logical_size(&f.window);
+        assert_eq!(open("Settings"), (640, 640));
+        let window = f.window.window();
+        window.set_size(slint::LogicalSize::new(1000.0, 700.0));
+        assert_eq!(open("Back"), main);
+        assert_eq!(open("Settings"), (1000, 700));
+        assert_eq!(open("Back"), main);
+        let size = UiState {
+            width: 1000,
+            height: 700,
+            ..UiState::default()
+        };
+        f.until(|_| ui_state::load(&state_file(root)) == size);
     });
 }
 
@@ -265,7 +350,7 @@ fn losing_the_tray_host_shows_the_window_with_a_notice_and_closing_it_quits() {
 
         f.window
             .window()
-            .set_size(slint::LogicalSize::new(1000.0, 700.0));
+            .set_size(slint::LogicalSize::new(500.0, 700.0));
         mark_quit();
         f.close();
         run_until_exit();
@@ -275,8 +360,8 @@ fn losing_the_tray_host_shows_the_window_with_a_notice_and_closing_it_quits() {
     assert_eq!(
         ui_state::load(&state_file(exited.root.path())),
         UiState {
-            width: 1000,
-            height: 700
+            main_width: 500,
+            ..UiState::default()
         }
     );
 }
@@ -371,15 +456,18 @@ fn the_tray_shows_that_a_row_needs_attention() {
 
 #[test]
 fn the_window_size_is_read_once_at_start() {
-    let size = |width, height| UiState { width, height };
+    let size = |main_width| UiState {
+        main_width,
+        ..UiState::default()
+    };
     in_child(|root| {
-        ui_state::save(&state_file(root), size(1000, 700)).unwrap();
+        ui_state::save(&state_file(root), size(500)).unwrap();
         let f = Fixture::new(root, true);
         let events = f.begin();
-        ui_state::save(&state_file(root), size(800, 600)).unwrap();
+        ui_state::save(&state_file(root), size(400)).unwrap();
         events.send(TrayEvent::Open).unwrap();
         f.until(Fixture::visible);
-        assert_eq!(super::logical_size(&f.window), size(1000, 700));
+        assert_eq!(super::logical_size(&f.window).0, 500);
     });
 }
 

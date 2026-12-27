@@ -7,11 +7,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use toml_edit::{DocumentMut, value};
 
-const DEFAULT_SIZE: (u32, u32) = (900, 640);
-const MIN_SIZE: (u32, u32) = (640, 480);
+/// Of the pages with forms.
+const DEFAULT_SIZE: (u32, u32) = (640, 640);
+pub const MIN_SIZE: (u32, u32) = (640, 480);
+/// Of the main page, as high as its rows need.
+pub const MAIN_MIN_SIZE: (u32, u32) = (336, 240);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UiState {
+    pub main_width: u32,
+    /// Of the other pages.
     pub width: u32,
     pub height: u32,
 }
@@ -19,6 +24,7 @@ pub struct UiState {
 impl Default for UiState {
     fn default() -> Self {
         Self {
+            main_width: MAIN_MIN_SIZE.0,
             width: DEFAULT_SIZE.0,
             height: DEFAULT_SIZE.1,
         }
@@ -39,7 +45,11 @@ pub fn load(path: &Path) -> UiState {
             .and_then(|v| u32::try_from(v).ok())
     };
     match (size("width"), size("height")) {
-        (Some(width), Some(height)) => UiState { width, height },
+        (Some(width), Some(height)) => UiState {
+            main_width: size("main_width").unwrap_or(MAIN_MIN_SIZE.0),
+            width,
+            height,
+        },
         _ => UiState::default(),
     }
 }
@@ -64,6 +74,7 @@ fn create_unique_tmp(dir: &Path, base: &str, pid: u32) -> io::Result<(PathBuf, f
 
 pub fn save(path: &Path, state: UiState) -> io::Result<()> {
     let mut doc = DocumentMut::new();
+    doc["main_width"] = value(i64::from(state.main_width));
     doc["width"] = value(i64::from(state.width));
     doc["height"] = value(i64::from(state.height));
     let dir = path.parent().expect("file in a directory");
@@ -86,12 +97,12 @@ pub fn save(path: &Path, state: UiState) -> io::Result<()> {
     Ok(())
 }
 
-/// A stored size fitted to the screen (when known) and the minimum.
-pub fn clamp(size: (u32, u32), screen: Option<(u32, u32)>) -> (u32, u32) {
+/// `size` fitted to the screen (when known) and the minimum.
+pub fn clamp(size: (u32, u32), min: (u32, u32), screen: Option<(u32, u32)>) -> (u32, u32) {
     let (max_w, max_h) = screen.unwrap_or((u32::MAX, u32::MAX));
     (
-        size.0.min(max_w).max(MIN_SIZE.0.min(max_w)),
-        size.1.min(max_h).max(MIN_SIZE.1.min(max_h)),
+        size.0.min(max_w).max(min.0.min(max_w)),
+        size.1.min(max_h).max(min.1.min(max_h)),
     )
 }
 
@@ -105,11 +116,18 @@ mod tests {
         let path = temp.path().join("live-translate/ui-state.toml");
         assert_eq!(load(&path), UiState::default());
         let state = UiState {
+            main_width: 400,
             width: 1000,
             height: 700,
         };
         save(&path, state).unwrap();
         assert_eq!(load(&path), state);
+        fs::write(&path, "width = 1000\nheight = 700").unwrap();
+        let before = UiState {
+            main_width: 336,
+            ..state
+        };
+        assert_eq!(load(&path), before, "of a version without a main width");
 
         for corrupt in [
             "width = ",
@@ -124,6 +142,7 @@ mod tests {
 
     #[test]
     fn size_is_clamped_to_the_screen_and_the_minimum() {
+        let clamp = |size, screen| clamp(size, MIN_SIZE, screen);
         assert_eq!(clamp((3000, 2000), Some((1920, 1080))), (1920, 1080));
         assert_eq!(clamp((100, 100), Some((1920, 1080))), MIN_SIZE);
         assert_eq!(clamp((1000, 700), None), (1000, 700));
@@ -135,10 +154,12 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("ui-state.toml");
         let a = UiState {
+            main_width: 336,
             width: 800,
             height: 600,
         };
         let b = UiState {
+            main_width: 500,
             width: 1024,
             height: 768,
         };

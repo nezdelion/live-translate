@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use lt_bootstrap::{Locations, locale_language};
 use lt_engine::api::Delivery;
@@ -78,11 +79,25 @@ async fn save_sizes(mut sizes: watch::Receiver<UiState>, path: PathBuf) {
     }
 }
 
-fn logical_size(w: &AppWindow) -> UiState {
+fn logical_size(w: &AppWindow) -> (u32, u32) {
     let size = w.window().size().to_logical(w.window().scale_factor());
-    UiState {
-        width: size.width.round() as u32,
-        height: size.height.round() as u32,
+    (size.width.round() as u32, size.height.round() as u32)
+}
+
+/// `saved` with the size of `w`, which shows the main page if `compact`.
+fn remembered(w: &AppWindow, compact: bool, saved: UiState) -> UiState {
+    let (width, height) = logical_size(w);
+    if compact {
+        UiState {
+            main_width: width,
+            ..saved
+        }
+    } else {
+        UiState {
+            width,
+            height,
+            ..saved
+        }
     }
 }
 
@@ -102,6 +117,15 @@ fn screen(w: &AppWindow) -> Option<(u32, u32)> {
         .flatten()
 }
 
+/// What the window has been sized for.
+#[derive(Debug, Clone, Copy, Default)]
+struct Fitted {
+    /// The main page and not one of the others.
+    compact: bool,
+    /// The height before and the one asked for. Any other one is the choice of the user.
+    heights: Option<[u32; 2]>,
+}
+
 pub(crate) struct App {
     engine: EngineHandle,
     presenter: Presenter,
@@ -115,6 +139,7 @@ pub(crate) struct App {
     usage: Arc<UsageLog>,
     /// The window size to open with, stored by `saving`; `None` once quitting.
     size: Mutex<Option<watch::Sender<UiState>>>,
+    fitted: Mutex<Fitted>,
     saving: Mutex<Option<JoinHandle<()>>>,
     quitting: AtomicBool,
 }
@@ -158,6 +183,7 @@ impl App {
             tray: Mutex::new(tray),
             usage: Arc::default(),
             size: Mutex::new(Some(size)),
+            fitted: Mutex::default(),
             saving: Mutex::new(Some(saving)),
             quitting: AtomicBool::new(false),
         });
@@ -167,6 +193,12 @@ impl App {
                 let app = opened.clone();
                 let notice = words::notice(texts, &notification);
                 notifier.show(notice, Box::new(move || app.show(None)));
+            }
+        });
+        let sized = app.clone();
+        window.on_content_changed(move || {
+            if let Some(w) = sized.window.upgrade() {
+                sized.follow_content(&w);
             }
         });
         let close = app.clone();
@@ -266,10 +298,66 @@ impl App {
 
     /// Remembers the window size and has it stored off the Slint thread.
     fn keep_size(&self, w: &AppWindow) {
-        let new = logical_size(w);
+        let compact = self.fitted.lock().expect("fitted").compact;
         if let Some(size) = &*self.size.lock().expect("window size") {
+            let new = remembered(w, compact, *size.borrow());
             size.send_if_modified(|size| std::mem::replace(size, new) != new);
         }
+    }
+
+    /// Sizes the window for the open page: the main one is as high as its rows need.
+    fn fit(&self, w: &AppWindow, screen: Option<(u32, u32)>) {
+        let Some(saved) = self
+            .size
+            .lock()
+            .expect("window size")
+            .as_ref()
+            .map(|size| *size.borrow())
+        else {
+            return;
+        };
+        let compact = w.get_compact();
+        let (least, wanted) = if compact {
+            let height = w.get_whole_height().ceil() as u32;
+            (ui_state::MAIN_MIN_SIZE, (saved.main_width, height))
+        } else {
+            (ui_state::MIN_SIZE, (saved.width, saved.height))
+        };
+        let size = ui_state::clamp(wanted, least, screen);
+        *self.fitted.lock().expect("fitted") = Fitted {
+            compact,
+            heights: Some([logical_size(w).1, size.1]),
+        };
+        w.set_least_width(least.0 as f32);
+        w.set_least_height(least.1 as f32);
+        set_size(w, size);
+    }
+
+    /// The page or the height of its content is another one.
+    fn follow_content(self: &Arc<Self>, w: &AppWindow) {
+        if !w.window().is_visible() {
+            return;
+        }
+        let fitted = *self.fitted.lock().expect("fitted");
+        if fitted.compact == w.get_compact() {
+            let height = logical_size(w).1;
+            let by_user = fitted
+                .heights
+                .is_none_or(|heights| !heights.contains(&height));
+            if fitted.compact && !by_user {
+                self.fit(w, screen(w));
+            }
+            return;
+        }
+        self.keep_size(w);
+        self.fit(w, screen(w));
+        // X11 refuses a size below the least one, which it learns only now.
+        let (app, window) = (self.clone(), w.as_weak());
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            if let Some(w) = window.upgrade() {
+                app.fit(&w, screen(&w));
+            }
+        });
     }
 
     /// Shows the window at the remembered size fitted to the screen, or brings it up; `shown`
@@ -291,18 +379,16 @@ impl App {
                 app.keep_size(&w);
                 let _ = w.hide();
             }
-            let size = app.size.lock().expect("window size");
-            let Some(UiState { width, height }) = size.as_ref().map(|size| *size.borrow()) else {
+            if app.size.lock().expect("window size").is_none() {
                 return;
-            };
-            drop(size);
-            set_size(&w, ui_state::clamp((width, height), None));
+            }
+            app.fit(&w, None);
             if let Err(e) = w.show() {
                 tracing::warn!("showing the window: {e}");
                 return;
             }
             // The screen is known only once the window is on it.
-            set_size(&w, ui_state::clamp((width, height), screen(&w)));
+            app.fit(&w, screen(&w));
             let _ = w.window().with_winit_window(|winit| {
                 winit.set_minimized(false);
                 winit.focus_window();
@@ -338,12 +424,14 @@ impl App {
         let size = self.size.lock().expect("window size").take();
         let saving = self.saving.lock().expect("saving").take();
         let window = self.window.clone();
+        let compact = self.fitted.lock().expect("fitted").compact;
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(w) = window.upgrade()
                 && w.window().is_visible()
             {
                 if let Some(size) = size {
-                    size.send_replace(logical_size(&w));
+                    let new = remembered(&w, compact, *size.borrow());
+                    size.send_replace(new);
                 }
                 let _ = w.hide();
             }

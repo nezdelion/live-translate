@@ -1,87 +1,208 @@
-import { Button, Palette } from "std-widgets.slint";
+import { Pick } from "lists.slint";
+import { Icon, Link, Look, Press, Words } from "look.slint";
 import { AppState, MainState, Page, T, Tone } from "model.slint";
-import { Banner, Card, Choice, Muted, Scroll, Title, Tones } from "widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { RowCard } from "row.slint";
 
-export component MainPage inherits VerticalLayout {
-    padding: 16px;
-    spacing: 8px;
+/// A message as wide as the window.
+export component Strip inherits Rectangle {
+    in property <string> text;
+    in property <string> detail;
+    in property <color> ink: Look.warning-text;
+    background: Look.warning;
+    VerticalLayout {
+        padding: 10px;
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 2px;
+        Words { text: root.text; color: root.ink; line-height-factor: 1.115; }
+        if root.detail != "": Words { text: root.detail; color: root.ink; font-size: 12px; }
+        @children
+    }
+}
 
+export component MicrophoneNote inherits Strip {
+    text: T.t("microphone_on");
+    background: Look.note;
+    ink: Look.note-text;
+}
+
+component Problem inherits Strip {
+    text: MainState.problem.title;
+    detail: MainState.problem.detail;
+    accessible-role: groupbox;
+    accessible-label: MainState.problem.title;
+    if MainState.problem.action != "" || MainState.problem.can-hide: HorizontalLayout {
+        alignment: start;
+        padding-left: -10px;
+        if MainState.problem.action != "": Link {
+            label: MainState.problem.action;
+            clicked => { MainState.problem-action(); }
+        }
+        if MainState.problem.can-hide: Link {
+            label: T.t("hide");
+            clicked => { MainState.problem-hide(); }
+        }
+    }
+}
+
+component RunButton inherits Press {
+    property <color> ink: MainState.stops ? Look.stop-text : white;
+    label: MainState.button;
+    enabled: MainState.button-enabled;
+    clicked => { MainState.press(); }
+    min-width: 88px;
+    height: 36px;
+    background: !root.enabled ? Look.fill-off
+        : MainState.stops ? (root.has-hover ? Look.stop-hover : Look.stop)
+        : root.has-hover ? Look.fill-hover : Look.fill;
     HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
         spacing: 8px;
-        Title {
-            horizontal-stretch: 1;
-            text: MainState.status;
-            font-size: 18px;
-            color: MainState.tone == Tone.quiet ? Palette.foreground : Tones.color(MainState.tone);
+        alignment: center;
+        if MainState.has-profile: Icon {
+            width: 16px;
+            height: 16px;
+            cross-axis-self-alignment: center;
+            source: MainState.stops ? @image-url("../icons/stop.svg") : @image-url("../icons/play.svg");
+            colorize: root.ink;
+        }
+        Text {
+            text: root.label;
+            color: root.ink;
+            font-size: 15px;
+            font-weight: 500;
             vertical-alignment: center;
-        }
-        if MainState.several-profiles: Choice {
-            width: 140px;
-            cross-axis-self-alignment: center;
-            label: T.t("profile");
-            options: MainState.profiles;
-            picked(i) => { MainState.pick-profile(i); }
-        }
-        if MainState.button != "": Button {
-            text: MainState.button;
-            primary: true;
-            enabled: MainState.button-enabled;
-            min-width: 110px;
-            cross-axis-self-alignment: center;
-            clicked => { MainState.press(); }
-        }
-        Button {
-            text: T.t("settings");
-            cross-axis-self-alignment: center;
-            clicked => { AppState.open(Page.settings); }
+            accessible-role: none;
         }
     }
-    if MainState.hint != "": Muted { text: MainState.hint; }
+}
 
-    if MainState.problem.title != "": Banner {
-        title: MainState.problem.title;
-        detail: MainState.problem.detail;
-        action: MainState.problem.action;
-        can-hide: MainState.problem.can-hide;
-        act => { MainState.problem-action(); }
-        hide => { MainState.problem-hide(); }
-    }
-
-    Scroll {
-        spacing: 8px;
-        for command in MainState.commands: Card {
-            VerticalLayout {
-                padding: 10px;
-                // Can be selected and copied.
-                TextInput {
-                    accessible-label: T.t("command");
-                    text: command;
-                    read-only: true;
-                    single-line: false;
-                    wrap: word-wrap;
-                    color: Palette.foreground;
-                }
+component Bar inherits HorizontalLayout {
+    padding: 10px;
+    spacing: 5px;
+    min-height: 58px;
+    if MainState.button != "": RunButton { cross-axis-self-alignment: center; }
+    HorizontalLayout {
+        cross-axis-self-alignment: center;
+        padding-left: 4px;
+        padding-right: 4px;
+        spacing: 9px;
+        horizontal-stretch: 1;
+        Rectangle {
+            width: 9px;
+            height: 9px;
+            border-radius: 4.5px;
+            cross-axis-self-alignment: center;
+            background: Look.dot(MainState.tone);
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Words {
+                text: MainState.status;
+                color: Look.words(MainState.tone);
+            }
+            if MainState.cost != "": Words {
+                text: MainState.cost-short;
+                accessible-label: MainState.cost;
+                color: Look.dim;
+                font-size: 11px;
+                wrap: no-wrap;
+                Tooltip { text: @markdown("\{MainState.cost}"); }
             }
         }
-        for row in MainState.rows: RowCard { view: row; }
     }
+    if MainState.several-profiles: Pick {
+        cross-axis-self-alignment: center;
+        horizontal-stretch: 0;
+        min-width: 80px;
+        max-width: 110px;
+        list-width: 180px;
+        font-weight: 600;
+        arrow: Look.dim;
+        background: self.has-hover ? Look.hover : Look.field;
+        label: T.t("profile");
+        options: MainState.profiles;
+        picked(i) => { MainState.pick-profile(i); }
+    }
+    settings := Press {
+        cross-axis-self-alignment: center;
+        width: 38px;
+        height: 38px;
+        label: T.t("settings");
+        background: self.has-hover ? Look.hover : transparent;
+        clicked => { AppState.open(Page.settings); }
+        Icon {
+            source: @image-url("../icons/settings.svg");
+            colorize: Look.dim;
+        }
+    }
+}
 
-    if MainState.has-profile: HorizontalLayout {
-        spacing: 8px;
-        if MainState.can-add: Button {
-            text: T.t("add_translation");
-            clicked => { AppState.open(Page.add); }
+export component MainPage inherits Rectangle {
+    /// Of the page with nothing to scroll.
+    property <length> whole: top.preferred-height + rows.preferred-height + bottom.preferred-height;
+    changed whole => { MainState.whole-height = root.whole; }
+    init => { MainState.whole-height = root.whole; }
+
+    VerticalLayout {
+        top := VerticalLayout {
+            vertical-stretch: 0;
+            Bar { }
+            Rectangle { height: 1px; background: Look.line; }
+            if MainState.hint != "": VerticalLayout {
+                padding: 10px;
+                padding-left: 18px;
+                padding-right: 18px;
+                Words { text: MainState.hint; color: Look.dim; }
+            }
+            if MainState.problem.title != "": Problem { }
         }
-        if MainState.can-add: Button {
-            text: T.t("connect_apps");
-            clicked => { AppState.open(Page.connect); }
+        ScrollView {
+            vertical-stretch: 1;
+            min-height: 0px;
+            content-width: self.visible-width;
+            rows := VerticalLayout {
+                alignment: start;
+                for command in MainState.commands: VerticalLayout {
+                    padding: 10px;
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    // Can be selected and copied.
+                    TextInput {
+                        accessible-label: T.t("command");
+                        text: command;
+                        read-only: true;
+                        single-line: false;
+                        wrap: word-wrap;
+                        color: Look.text;
+                    }
+                }
+                for row[i] in MainState.rows: RowCard { view: row; first: i == 0; }
+            }
         }
-        Muted {
-            horizontal-stretch: 1;
-            text: MainState.cost;
-            vertical-alignment: center;
-            horizontal-alignment: right;
+        bottom := VerticalLayout {
+            vertical-stretch: 0;
+            if AppState.microphone-on: MicrophoneNote { }
+            if MainState.has-profile && MainState.can-add: Rectangle { height: 1px; background: Look.line; }
+            if MainState.has-profile && MainState.can-add: HorizontalLayout {
+                padding: 6px;
+                padding-top: 5px;
+                padding-bottom: 5px;
+                alignment: space-between;
+                Link {
+                    has-icon: true;
+                    icon: @image-url("../icons/plus.svg");
+                    label: T.t("add_translation");
+                    clicked => { AppState.open(Page.add); }
+                }
+                Link {
+                    label: T.t("connect_apps");
+                    clicked => { AppState.open(Page.connect); }
+                }
+            }
         }
     }
 }

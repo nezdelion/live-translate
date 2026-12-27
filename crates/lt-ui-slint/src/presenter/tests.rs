@@ -815,18 +815,32 @@ async fn a_start_with_every_row_off_leaves_the_original_in_place() {
 async fn the_system_output_that_is_an_lt_device_cannot_take_the_original() {
     let mut rig = Rig::running().await;
     *lock(&rig.env.devices.default_sink) = Some("lt_listen".into());
-    rig.edit("listen_2", Edit::TurnOriginalOn);
+    rig.edit("listen_2", Edit::PlayOriginal(true));
     let problem = Some(OriginalProblem::NoDevice);
     rig.until(|v| row(v, "listen_2").original_problem == problem)
         .await;
     *lock(&rig.env.devices.default_sink) = Some("speakers".into());
-    rig.edit("listen_2", Edit::TurnOriginalOn);
+    rig.edit("listen_2", Edit::PlayOriginal(true));
     rig.until(|v| {
         let tv = row(v, "listen_2");
         tv.original_problem.is_none() && tv.original == Original::On { volume: 0.15 }
     })
     .await;
     assert_eq!(rig.passthrough_target("lt_listen_2"), "speakers");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_original_is_turned_off_without_a_restart() {
+    let mut rig = Rig::running().await;
+    let session = rig.speak("lt_listen").await;
+    rig.edit("listen", Edit::PlayOriginal(false));
+    rig.until(|v| row(v, "listen").original == Original::Off)
+        .await;
+    rig.settled().await;
+    assert_eq!(rig.env.devices.passthrough_volume("lt_listen"), None);
+    let closed = |s: &lt_testkit::FakeSessionHandle| s.closed.load(Ordering::SeqCst);
+    assert!(!rig.env.kind.with_session(session, closed));
+    assert_eq!(rig.env.kind.session_count(), session + 1);
 }
 
 #[tokio::test(start_paused = true)]

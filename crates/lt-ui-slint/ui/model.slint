@@ -4,9 +4,8 @@ export enum Page { main, add, connect, settings, wizard }
 
 export enum Tone { quiet, good, busy, bad }
 
-/// How the state of a row is drawn: as a dot or an icon alone or, for trouble, as a dot with the
-/// words below the line of the row.
-export enum Sign { dot, trouble, translating, waiting, no-app }
+/// Where the sound of a row comes from.
+export enum Source { app, headphones, microphone }
 
 /// A list to choose from.
 export struct Options {
@@ -42,6 +41,8 @@ export global AppState {
     /// Shown on every page.
     in property <string> voice-warning;
     in property <bool> microphone-on;
+    /// Of the window, which holds the open lists.
+    in-out property <length> window-height;
 
     callback open(page: Page);
     /// The answer to the question.
@@ -51,6 +52,7 @@ export global AppState {
 export struct RowView {
     id: string,
     caption: string,
+    source: Source,
     /// Read aloud for the controls of the row.
     switch-label: string,
     language-label: string,
@@ -62,7 +64,8 @@ export struct RowView {
     enabled: bool,
     saving: bool,
     tone: Tone,
-    sign: Sign,
+    /// The state needs words below the route.
+    trouble: bool,
     state: string,
     hint: string,
     action: string,
@@ -77,9 +80,11 @@ export struct RowView {
     key: Options,
     has-original: bool,
     original-label: string,
+    original-on: bool,
     original-volume: float,
-    /// Of the button that turns the original on; none when empty.
-    original-action: string,
+    /// Read aloud for the switch and the slider of the original.
+    original-switch: string,
+    volume-label: string,
 }
 
 export global MainState {
@@ -90,6 +95,8 @@ export global MainState {
     in property <string> hint;
     in property <string> button;
     in property <bool> button-enabled;
+    /// The button stops the translation.
+    in property <bool> stops;
     in property <bool> has-profile;
     in property <bool> can-add;
     /// That set up the first translation, where the app cannot do it.
@@ -97,6 +104,9 @@ export global MainState {
     in property <Message> problem;
     in property <[RowView]> rows;
     in property <string> cost;
+    in property <string> cost-short;
+    /// Of the page with all rows in sight, told by the page itself.
+    in-out property <length> whole-height;
 
     callback press();
     callback pick-profile(index: int);
@@ -109,7 +119,7 @@ export global MainState {
     callback row-action(id: string);
     callback expand(id: string);
     callback set-original(id: string, percent: float);
-    callback original-on(id: string);
+    callback play-original(id: string, on: bool);
     callback remove(id: string);
 }
 
