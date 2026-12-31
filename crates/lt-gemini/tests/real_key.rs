@@ -1,4 +1,4 @@
-//! Manual check against the real service; see README "Checking a real key".
+//! Manual check against the real service; see docs/development.md, "Checking a real key".
 //! Ignored by default: it sends the key in `GEMINI_API_KEY_FREE` to Google.
 
 use lt_core::Credential;

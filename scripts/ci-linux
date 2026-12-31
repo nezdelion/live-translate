@@ -1,0 +1,38 @@
+#!/bin/bash
+# Tests the workspace and builds the release for Linux into `dist`, inside a fresh `debian:12`
+# container, as root. Its older glibc lets the programs run on other distributions too.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -qq -y --no-install-recommends ca-certificates curl git g++ pkg-config \
+    clang libclang-dev libpipewire-0.3-dev libfontconfig-dev python3 >/dev/null
+
+# A copy for an ordinary user: root may write where the tests expect a refusal.
+useradd --create-home --shell /bin/bash builder
+build=/home/builder/live-translate
+mkdir "$build"
+git -c safe.directory='*' ls-files -z | tar --null --files-from=- -c | tar -x -C "$build"
+chown -R builder: "$build"
+
+su builder -c "
+set -euo pipefail
+cd $build
+curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal
+. ~/.cargo/env
+cargo test --locked --workspace
+cargo build --locked --release -p lt-cli -p lt-ui-slint
+
+about=cargo-about-0.9.3-x86_64-unknown-linux-musl
+curl -sSfLO https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/\$about.tar.gz
+echo 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4 \$about.tar.gz | sha256sum -c
+tar -xzf \$about.tar.gz
+\$about/cargo-about generate --locked --workspace -o THIRD-PARTY.html about.hbs
+
+mkdir live-translate
+cp target/release/lt target/release/live-translate LICENSE THIRD-PARTY.html live-translate/
+tar -czf live-translate-linux-x86_64.tar.gz live-translate"
+
+mkdir -p dist
+cp "$build"/{live-translate-linux-x86_64.tar.gz,THIRD-PARTY.html} dist/

@@ -754,13 +754,16 @@ async fn run_elsewhere_exits_3() {
     assert_eq!(env.kind.connects.load(Ordering::SeqCst), 0);
 }
 
-/// Every `lt` command in the README's shell blocks runs as written, in order, from a fresh
-/// config (the provider kind is a fake standing in for `gemini-live`).
+/// Every `lt` command in the shell blocks of the README's usage and of `docs/cli.md` runs as
+/// written, in order, from a fresh config (the provider kind is a fake standing in for `gemini-live`).
 #[tokio::test(flavor = "multi_thread")]
 async fn readme_commands_work_as_written() {
     let readme = include_str!("../../../README.md");
-    let usage = &readme[readme.find("## Usage").unwrap()..readme.find("## Development").unwrap()];
-    let blocks: Vec<&str> = usage.split("```").skip(1).step_by(2).collect();
+    let usage = &readme[readme.find("## Usage").unwrap()..readme.find("## macOS").unwrap()];
+    let blocks: Vec<&str> = [usage, include_str!("../../../docs/cli.md")]
+        .into_iter()
+        .flat_map(|text| text.split("```").skip(1).step_by(2))
+        .collect();
     let commands: Vec<&str> = blocks
         .iter()
         .filter_map(|b| b.strip_prefix("sh\n"))

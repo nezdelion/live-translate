@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Live Translate: third-party licenses</title>
+<h1>Third-party licenses</h1>
+<p>Live Translate contains the software below.</p>
+{{#each licenses}}
+<h2>{{name}}</h2>
+<ul>
+{{#each used_by}}<li>{{crate.name}} {{crate.version}}</li>
+{{/each}}
+</ul>
+<pre>{{text}}</pre>
+{{/each}}

@@ -1,0 +1,96 @@
+# Tests and builds on every system. A tag `v*` also makes a draft release, to be published by hand.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: debian:12
+    steps:
+      # Without git the checkout has no list of files.
+      - run: apt-get update -qq && apt-get install -qq -y --no-install-recommends ca-certificates git
+      - uses: actions/checkout@v7
+      - run: scripts/ci-linux
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, arch: arm64 }
+          - { runner: macos-15-intel, arch: x86_64 }
+    runs-on: ${{ matrix.runner }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --locked --workspace
+      - run: scripts/macos-bundle
+      - run: cargo build --locked --release -p lt-cli
+      - run: |
+          mkdir live-translate
+          cp -R "target/release/Live Translate.app" target/release/lt LICENSE live-translate/
+          ditto -c -k --keepParent live-translate live-translate-macos-${{ matrix.arch }}.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-${{ matrix.arch }}
+          path: live-translate-macos-${{ matrix.arch }}.zip
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    env:
+      # The programs run without the Visual C++ runtime installed.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal; rustup default stable
+      - run: cargo test --locked --workspace
+      - run: cargo build --locked --release -p lt-cli -p lt-ui-slint
+      - run: |
+          mkdir live-translate
+          Copy-Item target/release/lt.exe, target/release/live-translate.exe, LICENSE live-translate
+          Compress-Archive live-translate live-translate-windows-x86_64.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x86_64
+          path: live-translate-windows-x86_64.zip
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag is the version of the workspace
+        run: grep -qx "version = \"${TAG#v}\"" Cargo.toml
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum * >SHA256SUMS
+      - run: gh release create "$TAG" dist/* --draft --verify-tag --title "Live Translate ${TAG#v}" --generate-notes
