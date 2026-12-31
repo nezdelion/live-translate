@@ -1,11 +1,49 @@
-# live-translate
+<div align="center">
 
-Desktop app that captures audio from a virtual device (or a microphone), translates it with
-Gemini Live Translate and plays the translated speech to an output device or a virtual
-microphone. Supports two directions at once for calls.
+<img src="crates/lt-ui-slint/icons/live-translate.svg" width="96" alt="">
 
-There are two programs over one engine and one set of settings: `live-translate`, an app with
-a window and a tray icon, and `lt`, a command line for scripts and fine tuning.
+# Live Translate
+
+**Hear any video or call in your language, and be heard in theirs.**
+
+![Rust](https://img.shields.io/badge/Rust-2024-b7410e)
+![Linux](https://img.shields.io/badge/Linux-PipeWire-2f6fde)
+![macOS](https://img.shields.io/badge/macOS-12%2B_early-8a94a6)
+![Windows](https://img.shields.io/badge/Windows-10%2B_early-8a94a6)
+
+<img src="assets/window.png" width="700" alt="The main window: translations of a call both ways and of a TV; on the right the options of the first one are open">
+
+</div>
+
+Live Translate takes the sound of an app or your microphone, translates the speech with Gemini
+Live Translate and speaks it into your headphones or into a virtual microphone for the call.
+
+```mermaid
+flowchart LR
+    app[Player or messenger] -->|LT · App sound| lt((Live Translate)) --> ears[Your headphones]
+    mic[Your microphone] --> lt -->|LT · Translated mic| call[Messenger]
+```
+
+- **Several translations at once.** Both sides of a call and a video on the TV, each with its own
+  language and switch.
+- **The original stays.** On Linux it plays quietly under the translation and comes back at full
+  volume when the translation stops or fails.
+- **Pauses are not sent.** Audio goes to the service only while there is sound, and the session
+  closes after a long pause.
+- **Keeps up with fast video.** Speech plays at 0.5x to 3x without a change of pitch.
+- **Keys stay safe.** They are kept in the secret store of the system, never in a config file.
+
+There are two programs over one engine and one set of settings: `live-translate`, an app with a
+window and a tray icon, and `lt`, a command line for scripts and fine tuning.
+
+| System | State |
+| --- | --- |
+| Linux with PipeWire | Everything: virtual devices, guided setup, volume of the original |
+| [macOS 12 or later](#macos) | Early: needs a loopback driver and a setup by commands |
+| [Windows 10 and 11](#windows) | Early: translates an output or a microphone, setup by commands |
+
+**Contents:** [The app](#the-app) · [macOS](#macos) · [Windows](#windows) ·
+[Usage of `lt`](#usage-of-lt) · [Development](#development-setup) · [Crates](#crate-map)
 
 ## The app
 
