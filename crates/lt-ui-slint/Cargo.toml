@@ -38,7 +38,11 @@ slint = { version = "~1.19", default-features = false, features = ["system-tray"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventManager"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.6"
+
 [build-dependencies]
+embed-resource = "3.0"
 slint-build = "~1.19"
 
 [dev-dependencies]

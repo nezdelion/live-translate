@@ -22,6 +22,9 @@ fn command(root: &Path) -> Command {
         .env("XDG_DATA_HOME", root.join("data"))
         .env("XDG_CACHE_HOME", root.join("cache"))
         .env("XDG_STATE_HOME", root.join("state"));
+    // Windows itself needs it to load its libraries.
+    #[cfg(windows)]
+    command.env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
     command
 }
 

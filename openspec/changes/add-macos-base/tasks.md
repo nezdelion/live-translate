@@ -23,5 +23,5 @@ Needs `add-platform-groundwork`. Each group ends with fmt, clippy and unit tests
 
 ## 4. Finish
 
-- [ ] 4.1 README: macOS with a loopback driver; version 0.6.0
-- [ ] 4.2 fmt, clippy `-D warnings`, unit and end-to-end tests on Linux, `openspec validate add-macos-base --strict`
+- [x] 4.1 README: macOS with a loopback driver; version 0.7.0
+- [x] 4.2 fmt, clippy `-D warnings`, unit and end-to-end tests on Linux, `openspec validate add-macos-base --strict`

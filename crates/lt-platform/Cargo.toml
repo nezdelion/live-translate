@@ -1,6 +1,6 @@
 [package]
 name = "lt-platform"
-description = "Audio and virtual device backends (Linux: PipeWire, macOS: Core Audio)"
+description = "Audio and virtual device backends (Linux: PipeWire, macOS: Core Audio, Windows: WASAPI)"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
@@ -26,6 +26,10 @@ objc2-core-audio = { version = "0.3", default-features = false, features = ["std
 objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFLocale", "CFNumber", "CFString"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo"] }
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.28"
+windows = { version = "0.62.2", features = ["Win32_Globalization", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 tempfile = "3"

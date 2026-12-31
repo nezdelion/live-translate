@@ -3,7 +3,6 @@
 
 use std::cell::RefCell;
 use std::path::Path;
-use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -594,6 +593,8 @@ fn a_tray_host_that_does_not_answer_does_not_block_the_window() {
     });
 }
 
+// Nothing in a folder can take the name of a pipe.
+#[cfg(unix)]
 #[test]
 fn a_broken_activation_socket_refuses_to_start() {
     in_child(|root| {
@@ -607,7 +608,7 @@ fn a_broken_activation_socket_refuses_to_start() {
             Env::at(root).engine()
         };
         let code = crate::run(&rt, engine, owner, &Locations::from_env().unwrap(), false);
-        assert_eq!(code, ExitCode::FAILURE);
+        assert_eq!(code, std::process::ExitCode::FAILURE);
     });
 }
 

@@ -1589,6 +1589,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "embed-resource"
+version = "3.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6168487b5e7eb2673e6efe1200b1848016e436a6ca0b8031bf04bd9d493a249f"
+dependencies = [
+ "cc",
+ "memchr",
+ "rustc_version",
+ "toml",
+ "vswhom",
+ "winreg",
+]
+
+[[package]]
 name = "endi"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3348,7 +3362,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lt-bootstrap"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "futures-util",
  "log",
@@ -3370,7 +3384,7 @@ dependencies = [
 
 [[package]]
 name = "lt-cli"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "clap",
  "jiff",
@@ -3387,7 +3401,7 @@ dependencies = [
 
 [[package]]
 name = "lt-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "async-trait",
  "indexmap",
@@ -3401,7 +3415,7 @@ dependencies = [
 
 [[package]]
 name = "lt-dsp"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "async-trait",
  "lt-core",
@@ -3412,7 +3426,7 @@ dependencies = [
 
 [[package]]
 name = "lt-e2e"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -3426,7 +3440,7 @@ dependencies = [
 
 [[package]]
 name = "lt-engine"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "fastrand",
  "lt-core",
@@ -3443,7 +3457,7 @@ dependencies = [
 
 [[package]]
 name = "lt-gemini"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3464,7 +3478,7 @@ dependencies = [
 
 [[package]]
 name = "lt-platform"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "async-trait",
  "block2 0.6.2",
@@ -3482,11 +3496,13 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "wasapi",
+ "windows",
 ]
 
 [[package]]
 name = "lt-secrets"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "keyring",
  "keyring-core",
@@ -3495,7 +3511,7 @@ dependencies = [
 
 [[package]]
 name = "lt-testkit"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "async-trait",
  "lt-core",
@@ -3505,8 +3521,9 @@ dependencies = [
 
 [[package]]
 name = "lt-ui-slint"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
+ "embed-resource",
  "futures-util",
  "i-slint-backend-testing",
  "interprocess",
@@ -3524,6 +3541,7 @@ dependencies = [
  "toml_edit",
  "tracing",
  "tracing-subscriber",
+ "windows-registry",
 ]
 
 [[package]]
@@ -6536,6 +6554,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "vswhom"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be979b7f07507105799e854203b470ff7c78a1639e330a58f183b5fea574608b"
+dependencies = [
+ "libc",
+ "vswhom-sys",
+]
+
+[[package]]
+name = "vswhom-sys"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb067e4cbd1ff067d1df46c9194b5de0e98efd2810bbc95c5d5e5f25a3231150"
+dependencies = [
+ "cc",
+ "libc",
+]
+
+[[package]]
 name = "vtable"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6575,6 +6613,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec4cdd0dd910afe868b7ef477227d8d538b46b3075031afee8a9f2acb0a2ed0b"
 dependencies = [
  "try-lock",
+]
+
+[[package]]
+name = "wasapi"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32e4ed60842571ae526fc0acb9b6fdba517eb22d32611ab1f5b7bec128e12425"
+dependencies = [
+ "log",
+ "num-integer",
+ "thiserror 2.0.21",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]
@@ -7106,6 +7157,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-registry"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02752bf7fbdcce7f2a27a742f798510f3e5ad88dbe84871e5168e2120c3d5720"
+dependencies = [
+ "windows-link 0.2.1",
+ "windows-result",
+ "windows-strings",
+]
+
+[[package]]
 name = "windows-result"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7357,6 +7419,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "winreg"
+version = "0.56.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
+dependencies = [
+ "cfg-if",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

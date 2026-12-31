@@ -408,6 +408,31 @@ mod tests {
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn atomic_write_outwaits_a_reader_that_refuses_the_replacement() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_SHARE_READ: u32 = 1;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        fs::write(&path, b"one").unwrap();
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)
+            .unwrap();
+        assert!(fs::rename(&path, tmp.path().join("other")).is_err());
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                drop(reader);
+            });
+            assert_eq!(atomic_write(&path, b"two"), WriteOutcome::Committed);
+        });
+        assert_eq!(fs::read(&path).unwrap(), b"two");
+    }
+
     #[cfg(unix)]
     #[test]
     fn atomic_write_into_a_read_only_dir_keeps_the_old_file() {

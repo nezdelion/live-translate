@@ -8,6 +8,7 @@ use lt_core::provider::ProviderRegistry;
 use lt_dsp::PacedOutputFactory;
 use lt_engine::{Deps, EngineHandle, Paths};
 use lt_gemini::{Connector, GeminiLiveKind};
+pub use lt_platform::{allow_foreground, report_error};
 use lt_secrets::KeyringSecretStore;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
@@ -54,11 +55,13 @@ pub fn log_filter(user: Option<&str>) -> EnvFilter {
 }
 
 /// Where config and state are under `$HOME` without the XDG variables.
+#[cfg(not(windows))]
 const CONFIG_HOME: &str = if cfg!(target_os = "macos") {
     "Library/Application Support"
 } else {
     ".config"
 };
+#[cfg(not(windows))]
 const STATE_HOME: &str = if cfg!(target_os = "macos") {
     "Library/Application Support"
 } else {
@@ -72,33 +75,37 @@ pub struct Locations {
     pub config_home: PathBuf,
     /// `$XDG_STATE_HOME`: holds `live-translate/keys.toml`.
     pub state_home: PathBuf,
-    /// `$XDG_RUNTIME_DIR`, on macOS else the same as the config: run lease and state lock;
-    /// without it nothing may change.
+    /// `$XDG_RUNTIME_DIR`, else on macOS the same as the config and on Windows as the state:
+    /// run lease and state lock; without it nothing may change.
     pub runtime_dir: Option<PathBuf>,
 }
 
 impl Locations {
-    /// From the XDG variables, with the usual defaults of the system.
+    /// From the XDG variables, with the usual defaults of the system: under `$HOME`, on Windows
+    /// in `%APPDATA%` and `%LOCALAPPDATA%`.
     pub fn from_env() -> Result<Self, String> {
         Self::from_vars(|name| std::env::var_os(name))
     }
 
     fn from_vars(var: impl Fn(&str) -> Option<OsString>) -> Result<Self, String> {
         let var = |name| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let home = || var("HOME").ok_or_else(|| "HOME is not set".to_owned());
+        let base = |name| var(name).ok_or_else(|| format!("{name} is not set"));
+        #[cfg(not(windows))]
+        let (config, state) = (
+            || base("HOME").map(|home| home.join(CONFIG_HOME)),
+            || base("HOME").map(|home| home.join(STATE_HOME)),
+        );
+        #[cfg(windows)]
+        let (config, state) = (|| base("APPDATA"), || base("LOCALAPPDATA"));
+        let runtime_dir = match var("XDG_RUNTIME_DIR") {
+            None if cfg!(target_os = "macos") => Some(config()?),
+            None if cfg!(windows) => Some(state()?),
+            dir => dir,
+        };
         Ok(Self {
-            config_home: match var("XDG_CONFIG_HOME") {
-                Some(dir) => dir,
-                None => home()?.join(CONFIG_HOME),
-            },
-            state_home: match var("XDG_STATE_HOME") {
-                Some(dir) => dir,
-                None => home()?.join(STATE_HOME),
-            },
-            runtime_dir: match var("XDG_RUNTIME_DIR") {
-                None if cfg!(target_os = "macos") => Some(home()?.join(CONFIG_HOME)),
-                dir => dir,
-            },
+            config_home: var("XDG_CONFIG_HOME").map_or_else(config, Ok)?,
+            state_home: var("XDG_STATE_HOME").map_or_else(state, Ok)?,
+            runtime_dir,
         })
     }
 }
@@ -112,6 +119,7 @@ pub fn locale_language() -> Option<String> {
         .or_else(|| language_code(&lt_platform::system_language()?))
 }
 
+/// `de` from `de_DE.UTF-8` or `de-DE`; `None` for the locale without a language.
 fn language_code(locale: &str) -> Option<String> {
     let code = locale
         .split(['.', '@', '_', '-'])
@@ -175,6 +183,22 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn defaults_are_the_application_data() {
+        let vars = [("APPDATA", "roaming"), ("LOCALAPPDATA", "local")];
+        assert_eq!(
+            locations(&vars),
+            Ok(Locations {
+                config_home: "roaming".into(),
+                state_home: "local".into(),
+                runtime_dir: Some("local".into()),
+            })
+        );
+        assert!(locations(&[]).is_err());
+    }
+
+    #[cfg(not(windows))]
     #[test]
     fn defaults_are_under_home() {
         let found = locations(&[("HOME", "/home/me"), ("XDG_CONFIG_HOME", "")]).unwrap();
@@ -194,6 +218,7 @@ mod tests {
     fn language_of_a_locale() {
         for (locale, code) in [
             ("de_DE.UTF-8", Some("de")),
+            ("pt-BR", Some("pt")),
             ("sr@latin", Some("sr")),
             ("zh-Hans-CN", Some("zh")),
             ("C.UTF-8", None),
@@ -204,9 +229,10 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn the_system_names_a_language() {
-        assert!(lt_platform::system_language().is_some());
+        let tag = lt_platform::system_language().unwrap();
+        assert!(language_code(&tag).is_some_and(|c| c.len() >= 2), "{tag}");
     }
 }

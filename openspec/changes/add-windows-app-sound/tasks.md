@@ -9,15 +9,18 @@ A small program outside the workspace. Results go to design.md before group 2.
 - [ ] 1.1 Capture of a browser with its mixer volume at 100%, 15%, 0.01% and muted: whether the captured level changes; the same on Windows 10 if there is one
 - [ ] 1.2 Capture on real, Bluetooth and HDMI outputs, and when the application changes its output
 - [ ] 1.3 Processes and sessions of Chrome, Edge, Firefox, Zoom, Telegram, Teams and a player
-- [ ] 1.4 Volume left turned down after a kill and after a restart of the application
+- [ ] 1.4 The self-check of the order against the browser, with changes of the volume during the sound
+- [ ] 1.5 End of the app by the Task Manager: whether the watcher survives
+- [ ] 1.6 Volume left turned down after a kill and after a restart of the application
 
 ## 2. Adapter
 
-- [ ] 2.1 `windows/apps.rs`: list, process trees, names; unit tests with the data of 1.3
-- [ ] 2.2 `windows/capture.rs`: capture, several trees, application that quits and returns, correction of the level; unit tests of the mix and the correction
-- [ ] 2.3 `windows/volume.rs`: turn down, new sessions, put back, the file; unit tests for the changed volume of the user and for a damaged file
-- [ ] 2.4 The watcher; test that it puts the volume back after a kill
-- [ ] 2.5 Texts for Windows in the wizard and the window: no permission step
+- [ ] 2.1 `original` in `Features`, used by the engine; the shared state of the three backends
+- [ ] 2.2 `windows/apps.rs`: list, process trees, names; unit tests with the data of 1.3
+- [ ] 2.3 `windows/capture.rs`: capture, several trees, application that quits and returns, correction of the level; unit tests of the mix and the correction
+- [ ] 2.4 `windows/volume.rs`: turn down, new sessions, put back, the file; unit tests for two sessions, a restarted application, an application that starts later, the changed volume of the user and a damaged file
+- [ ] 2.5 The watcher in both programs; test that it puts the volume back after a kill
+- [ ] 2.6 Texts for Windows in the wizard and the window: no permission step
 
 ## 3. Finish
 
