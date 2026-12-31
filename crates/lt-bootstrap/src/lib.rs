@@ -99,7 +99,7 @@ impl Locations {
         let (config, state) = (|| base("APPDATA"), || base("LOCALAPPDATA"));
         let runtime_dir = match var("XDG_RUNTIME_DIR") {
             None if cfg!(target_os = "macos") => Some(config()?),
-            None if cfg!(windows) => Some(state()?),
+            None if cfg!(windows) => state().ok(),
             dir => dir,
         };
         Ok(Self {
@@ -196,6 +196,9 @@ mod tests {
             })
         );
         assert!(locations(&[]).is_err());
+        // The folders for config and state are enough without those of the system.
+        let xdg = [("XDG_CONFIG_HOME", "config"), ("XDG_STATE_HOME", "state")];
+        assert_eq!(locations(&xdg).unwrap().runtime_dir, None);
     }
 
     #[cfg(not(windows))]
