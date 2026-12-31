@@ -1,0 +1,35 @@
+#!/bin/bash
+# Builds `Live Translate.app` for this Mac, signed ad hoc, into the release folder of cargo.
+# Works with the bash 3.2 of macOS.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+export MACOSX_DEPLOYMENT_TARGET=12.0
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/target}
+cargo build --release --locked -p lt-ui-slint
+release=$CARGO_TARGET_DIR/release
+version=$(cargo pkgid -p lt-ui-slint)
+version=${version##*[#@]}
+
+app="$release/Live Translate.app"
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$release/live-translate" "$app/Contents/MacOS/"
+sed "s/@VERSION@/$version/" scripts/macos/Info.plist >"$app/Contents/Info.plist"
+
+# `icon.png` is `crates/lt-ui-slint/icons/live-translate.svg`, which sips cannot read.
+icons=$(mktemp -d)
+trap 'rm -rf "$icons"' EXIT
+mkdir "$icons/live-translate.iconset"
+for size in 16 32 128 256 512; do
+    for scale in 1 2; do
+        name=icon_${size}x${size}
+        if [ "$scale" = 2 ]; then name=$name@2x; fi
+        sips -z $((size * scale)) $((size * scale)) scripts/macos/icon.png \
+            --out "$icons/live-translate.iconset/$name.png" >/dev/null
+    done
+done
+iconutil -c icns "$icons/live-translate.iconset" -o "$app/Contents/Resources/live-translate.icns"
+
+codesign --force --sign - "$app"
+echo "$app"

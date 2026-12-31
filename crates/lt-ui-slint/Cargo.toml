@@ -34,6 +34,10 @@ ksni = { version = "0.3", default-features = false, features = ["async-io", "blo
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 slint = { version = "~1.19", default-features = false, features = ["system-tray"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventManager"] }
+
 [build-dependencies]
 slint-build = "~1.19"
 

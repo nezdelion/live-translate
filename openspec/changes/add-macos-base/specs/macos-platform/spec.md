@@ -37,13 +37,18 @@ Every Core Audio output SHALL be listed as a sink `out:<UID>` and every input as
 Capture and playback SHALL use exactly the named device. When it disappears, the direction SHALL report it unavailable and SHALL NOT move to another device; when it returns, the stream SHALL continue. An omitted output SHALL follow the default output of the system, except while that output is an input of the run: then nothing plays and the output is reported unavailable.
 
 #### Scenario: Headphones unplugged
-- **GIVEN** a direction plays into headphones
+- **GIVEN** a direction plays into USB or Bluetooth headphones
 - **WHEN** they are unplugged and plugged in again
 - **THEN** nothing of the translation is played on the speakers of the Mac, and the translation plays in the headphones again
 
 #### Scenario: Default output changes
 - **WHEN** the user picks another output in the system during a run without a set output
 - **THEN** the translation continues on that output
+
+#### Scenario: Combined device
+- **GIVEN** a direction captures BlackHole
+- **WHEN** its output is a multi-output device that BlackHole is a part of
+- **THEN** nothing is played, and the output is reported as playing into a source of the run
 
 #### Scenario: Default output becomes the input
 - **GIVEN** a run captures BlackHole and plays into the default output
@@ -64,7 +69,7 @@ Before capturing an input the app SHALL have the microphone permission of macOS,
 - **THEN** it reports that the microphone is not allowed and where to allow it
 
 ### Requirement: Host services on macOS
-The run lease, the state lock and durable writes SHALL work as on Linux without `XDG_RUNTIME_DIR`. The config and the list of keys SHALL be in `~/Library/Application Support/live-translate`, unless `XDG_CONFIG_HOME` or `XDG_STATE_HOME` is set, and key values in the Keychain. The default language SHALL come from the system settings when the environment names none.
+The run lease, the state lock and durable writes SHALL work as on Linux without `XDG_RUNTIME_DIR`. The config, the list of keys and the lock files SHALL be in `~/Library/Application Support/live-translate`, unless `XDG_CONFIG_HOME`, `XDG_STATE_HOME` or `XDG_RUNTIME_DIR` is set, and key values in the Keychain. The default language SHALL come from the system settings when the environment names none.
 
 #### Scenario: Two processes
 - **GIVEN** the app runs a profile

@@ -35,15 +35,21 @@ impl Notifier for DesktopNotifier {
     fn show(&self, notice: Notice, open: Open) {
         let label = self.open;
         std::thread::spawn(move || {
-            let shown = notify_rust::Notification::new()
+            // Without this the first notification asks the user to choose an application.
+            #[cfg(target_os = "macos")]
+            let _ = notify_rust::set_application(crate::desktop::BUNDLE_ID);
+            let mut notification = notify_rust::Notification::new();
+            notification
                 .appname("Live Translate")
                 .icon(APP_ID)
                 .summary(&notice.summary)
                 .body(&notice.body)
-                .action("default", label)
-                .action(OPEN_ACTION, label)
-                .show();
-            match shown {
+                .action("default", label);
+            // macOS has the button for this one already, and makes a menu of two.
+            if cfg!(not(target_os = "macos")) {
+                notification.action(OPEN_ACTION, label);
+            }
+            match notification.show() {
                 Ok(handle) => handle.wait_for_action(|action| {
                     if opens(action) {
                         open();

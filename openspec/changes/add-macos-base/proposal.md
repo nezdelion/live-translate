@@ -27,5 +27,5 @@ The behavior without virtual devices is that of `add-platform-groundwork`, which
 
 - `lt-platform`: new modules `macos` and `convert`. No config format change.
 - `lt-bootstrap`: locations and system language. `lt-ui-slint`: launch at login, bundle.
-- New dependencies, only on macOS: `objc2-core-audio` and the `objc2` crates it needs, `rubato` for the rate.
+- New dependencies, only on macOS: `objc2-core-audio` and the `objc2` crates it needs. The rate is converted by a small FIR filter of our own.
 - Linux behavior does not change.
