@@ -41,7 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: cargo test --locked --workspace
+      - run: cargo test --locked --workspace --no-fail-fast
       - run: scripts/macos-bundle
       - run: cargo build --locked --release -p lt-cli
       - run: |
@@ -62,7 +62,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal; rustup default stable
-      - run: cargo test --locked --workspace
+      - run: cargo test --locked --workspace --no-fail-fast
       - run: cargo build --locked --release -p lt-cli -p lt-ui-slint
       - run: |
           mkdir live-translate

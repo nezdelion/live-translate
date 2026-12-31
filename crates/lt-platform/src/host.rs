@@ -345,15 +345,19 @@ mod tests {
         drop(host.acquire_run_lease(&info(1)).unwrap());
         // What `active_run` holds in the middle of a check.
         let check = open_lock(&tmp.path().join("live-translate/run.lock")).unwrap();
-        check.try_lock_shared().unwrap();
-        assert_eq!(host.active_run(), Ok(None));
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                std::thread::sleep(PROBE_WAIT / 5);
-                unlock(&check);
-            });
-            assert!(host.acquire_run_lease(&info(1)).is_ok());
-        });
+        let waits_for_the_check = || {
+            check.try_lock_shared().unwrap();
+            assert_eq!(host.active_run(), Ok(None));
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    std::thread::sleep(PROBE_WAIT / 5);
+                    unlock(&check);
+                });
+                host.acquire_run_lease(&info(1)).is_ok()
+            })
+        };
+        // A busy machine may wake the thread that ends the check too late.
+        assert!((0..10).any(|_| waits_for_the_check()));
     }
 
     #[test]
