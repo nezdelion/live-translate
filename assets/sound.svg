@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="216" viewBox="0 0 760 216" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', sans-serif" font-size="14" fill="#1b2333">
+  <title>Sound of the player or messenger is translated into your headphones; your speech is translated into its microphone</title>
+  <defs>
+    <marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0 0L10 5L0 10z" fill="#2f6fde"/>
+    </marker>
+  </defs>
+  <rect x="1" y="1" width="758" height="214" rx="14" fill="#f7f9fc" stroke="#c4cad4"/>
+
+  <g fill="#fff" stroke="#c4cad4">
+    <rect x="24" y="48" width="140" height="48" rx="8"/>
+    <rect x="24" y="136" width="140" height="48" rx="8"/>
+    <rect x="516" y="16" width="220" height="184" rx="10"/>
+  </g>
+  <g fill="#eaf1fd" stroke="#2f6fde">
+    <rect x="532" y="48" width="188" height="48" rx="8"/>
+    <rect x="532" y="136" width="188" height="48" rx="8"/>
+  </g>
+  <rect x="290" y="36" width="116" height="160" rx="16" fill="#2f6fde"/>
+
+  <g fill="none" stroke="#2f6fde" stroke-width="2" marker-end="url(#tip)">
+    <path d="M532 72H410"/>
+    <path d="M290 72H168"/>
+    <path d="M164 160H286"/>
+    <path d="M406 160H528"/>
+  </g>
+
+  <g text-anchor="middle">
+    <text x="94" y="77">Your headphones</text>
+    <text x="94" y="165">Your microphone</text>
+    <text x="348" y="112" fill="#fff" font-size="17" font-weight="600">Live</text>
+    <text x="348" y="134" fill="#fff" font-size="17" font-weight="600">Translate</text>
+    <text x="626" y="38" font-weight="600">Player or messenger</text>
+    <text x="626" y="86">LT · App sound</text>
+    <text x="626" y="174">LT · Translated mic</text>
+    <g font-size="12" fill="#5a6475">
+      <text x="229" y="62">your language</text>
+      <text x="469" y="62">original</text>
+      <text x="227" y="150">your speech</text>
+      <text x="467" y="150">their language</text>
+      <text x="626" y="67">speaker</text>
+      <text x="626" y="155">microphone</text>
+    </g>
+  </g>
+</svg>

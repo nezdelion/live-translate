@@ -18,11 +18,9 @@
 Live Translate takes the sound of an app or your microphone, translates the speech with Gemini
 Live Translate and speaks it into your headphones or into a virtual microphone for the call.
 
-```mermaid
-flowchart LR
-    app[Player or messenger] -->|LT · App sound| lt((Live Translate)) --> ears[Your headphones]
-    mic[Your microphone] --> lt -->|LT · Translated mic| call[Messenger]
-```
+<p align="center">
+<img src="assets/sound.svg" width="760" alt="The sound of the player or messenger goes through LT · App sound and Live Translate to your headphones; your microphone goes through Live Translate and LT · Translated mic to the messenger">
+</p>
 
 - **Several translations at once.** Both sides of a call and a video on the TV, each with its own
   language and switch.
